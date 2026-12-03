@@ -220,7 +220,7 @@ void Renderer::loadModel(const Model& model)
 	buildStaticObjects();
 }
 
-void Renderer::render(const glm::mat4& viewProjectionMatrix)
+void Renderer::render(const glm::mat4& viewProjectionMatrix, const glm::mat4& cullViewProjectionMatrix, CullMode cullMode)
 {
 	ZoneScopedN("Render");
 

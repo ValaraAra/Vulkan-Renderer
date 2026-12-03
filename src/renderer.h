@@ -18,6 +18,13 @@
 #include <vma/vk_mem_alloc.h> // Would be best to forward declare instead, but fine for now
 #include <vulkan/vulkan.h>
 
+enum class CullMode
+{
+	None,
+	CPU,
+	GPU,
+};
+
 struct GPUImage
 {
 	VkImage image = VK_NULL_HANDLE;
@@ -78,7 +85,7 @@ class Renderer
   public:
 	void initialize(SDL_Window* window);
 	void loadModel(const Model& model);
-	void render(const glm::mat4& viewProjectionMatrix);
+	void render(const glm::mat4& viewProjectionMatrix, const glm::mat4& cullViewProjectionMatrix, CullMode cullMode);
 	void shutdown();
 
 	void invalidateSwapchain();

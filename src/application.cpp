@@ -5,6 +5,7 @@
 #include <stdexcept>
 #include <tracy/Tracy.hpp>
 #include <variant>
+#include <iostream>
 
 bool Application::initialize()
 {
@@ -135,7 +136,10 @@ void Application::run()
 		// Render
 		try
 		{
-			renderer.render(camera.getViewProjection());
+			const glm::mat4 viewProjection = camera.getViewProjection();
+			if (!freezeFrustum) { cullViewProjection = viewProjection; }
+
+			renderer.render(viewProjection, cullViewProjection, cullMode);
 		}
 		catch (const RenderError& error)
 		{
@@ -213,6 +217,24 @@ bool Application::handleEvent(SDL_Event& event)
 			{
 				cameraController.emplace<OrbitController>(camera);
 			}
+			return true;
+		}
+
+		// C cycles CullMode
+		if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat && event.key.scancode == SDL_SCANCODE_C)
+		{
+			cullMode = static_cast<CullMode>((static_cast<int>(cullMode) + 1) % 3);
+
+			std::cout << "Cull mode: " << static_cast<int>(cullMode) << std::endl;
+			return true;
+		}
+
+		// F freezes the frustum
+		if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat && event.key.scancode == SDL_SCANCODE_F)
+		{
+			freezeFrustum = !freezeFrustum;
+
+			std::cout << "Frustum " << (freezeFrustum ? "frozen" : "live") << std::endl;
 			return true;
 		}
 	}

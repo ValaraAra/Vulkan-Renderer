@@ -32,6 +32,10 @@ class Application
 	CameraController cameraController;
 	float scrollDelta = 0.0f;
 
+	CullMode cullMode = CullMode::None;
+	glm::mat4 cullViewProjection{1.0f};
+	bool freezeFrustum = false;
+
 	ModelLoader modelLoader;
 
 	bool running = false;
