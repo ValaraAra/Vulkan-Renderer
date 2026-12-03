@@ -284,60 +284,12 @@ void Renderer::render(const glm::mat4& viewProjectionMatrix)
 	{
 		ZoneScopedN("Traverse Scene");
 
-		nodeRenderStack.clear();
+		buildRenderItems(stagedRenderItems);
+
 		stagedDrawCommands.clear();
-		stagedRenderItems.clear();
-
-		uint32_t nodeID = rootNodeID;
-		while (nodeID != InvalidIndex)
+		for (uint32_t i = 0; i < stagedRenderItems.size(); ++i)
 		{
-			Node& node = scene.getNode(nodeID);
-			nodeRenderStack.push_back({&node, glm::mat4(1.0f)});
-			nodeID = node.nextSiblingID;
-		}
-
-		while (!nodeRenderStack.empty())
-		{
-			auto [node, parentTransform] = nodeRenderStack.back();
-			nodeRenderStack.pop_back();
-			glm::mat4 worldMatrix = parentTransform * node->getTransform();
-
-			// Draw the nodes mesh! (if it has one)
-			if (node->meshID != InvalidIndex)
-			{
-				Mesh& mesh = meshes[node->meshID];
-
-				for (SubMesh& subMesh : mesh.subMeshes)
-				{
-					// Indirect draw command
-					stagedDrawCommands.push_back(
-						VkDrawIndexedIndirectCommand{
-							.indexCount = static_cast<uint32_t>(subMesh.indexCount),
-							.instanceCount = 1,
-							.firstIndex = static_cast<uint32_t>(subMesh.indexStart),
-							.vertexOffset = static_cast<int32_t>(subMesh.vertexStart),
-							.firstInstance = static_cast<uint32_t>(stagedDrawCommands.size()),
-						}
-					);
-
-					// Per render-item data
-					stagedRenderItems.push_back(
-						RenderItem{
-							.worldMatrix = worldMatrix,
-							.materialIndex = subMesh.materialID,
-						}
-					);
-				}
-			}
-
-			// Push children to stack for processing
-			uint32_t childNodeID = node->firstChildID;
-			while (childNodeID != InvalidIndex)
-			{
-				Node& child = scene.getNode(childNodeID);
-				nodeRenderStack.push_back({&child, worldMatrix});
-				childNodeID = child.nextSiblingID;
-			}
+			stagedDrawCommands.push_back(buildDrawCommand(subMeshes[stagedRenderItems[i].subMeshIndex], i));
 		}
 	}
 
@@ -2044,4 +1996,68 @@ void Renderer::recreateFrameResourceDrawBuffers(FrameResources& resource, size_t
 		throw RenderError("Failed to map render item buffer.");
 	}
 	resource.renderItemPointer = reinterpret_cast<RenderItem*>(renderItemBufferPointer);
+}
+
+VkDrawIndexedIndirectCommand Renderer::buildDrawCommand(const SubMesh& subMesh, uint32_t firstInstance)
+{
+	return {
+		.indexCount = static_cast<uint32_t>(subMesh.indexCount),
+		.instanceCount = 1,
+		.firstIndex = static_cast<uint32_t>(subMesh.indexStart),
+		.vertexOffset = static_cast<int32_t>(subMesh.vertexStart),
+		.firstInstance = firstInstance,
+	};
+}
+
+void Renderer::buildRenderItems(std::vector<RenderItem>& items)
+{
+	ZoneScopedN("Build Render Items");
+
+	nodeRenderStack.clear();
+	items.clear();
+
+	// Push root nodes
+	uint32_t nodeID = rootNodeID;
+
+	while (nodeID != InvalidIndex)
+	{
+		Node& node = scene.getNode(nodeID);
+		nodeRenderStack.push_back({&node, glm::mat4(1.0f)});
+		nodeID = node.nextSiblingID;
+	}
+
+	while (!nodeRenderStack.empty())
+	{
+		auto [node, parentTransform] = nodeRenderStack.back();
+		nodeRenderStack.pop_back();
+
+		glm::mat4 worldMatrix = parentTransform * node->getTransform();
+
+		// One render item per submesh (if the node has a mesh)
+		if (node->meshID != InvalidIndex)
+		{
+			const Mesh& mesh = meshes[node->meshID];
+
+			for (uint32_t i = 0; i < mesh.subMeshes.size(); ++i)
+			{
+				const uint32_t subMeshIndex = mesh.subMeshStart + i;
+
+				items.push_back({
+					.worldMatrix = worldMatrix,
+					.materialIndex = subMeshes[subMeshIndex].materialID,
+					.subMeshIndex = subMeshIndex,
+				});
+			}
+		}
+
+		// Push children to stack for processing
+		uint32_t childNodeID = node->firstChildID;
+
+		while (childNodeID != InvalidIndex)
+		{
+			Node& child = scene.getNode(childNodeID);
+			nodeRenderStack.push_back({&child, worldMatrix});
+			childNodeID = child.nextSiblingID;
+		}
+	}
 }

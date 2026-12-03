@@ -123,6 +123,9 @@ class Renderer
 
 	void recreateFrameResourceDrawBuffers(FrameResources& resource, size_t size);
 
+	VkDrawIndexedIndirectCommand buildDrawCommand(const SubMesh& subMesh, uint32_t firstInstance);
+	void buildRenderItems(std::vector<RenderItem>& items);
+
   private:
 	constexpr static uint32_t VulkanAPIVersion{VK_API_VERSION_1_4};
 	constexpr static uint32_t MaxFramesInFlight{2};
