@@ -102,6 +102,7 @@ class Renderer
 	std::pair<uint32_t, GPUBuffer>
 	createImage(VkCommandBuffer commandBuffer, unsigned char* imageData, uint32_t width, uint32_t height, int channels);
 	GPUBuffer createBuffer(VkBufferUsageFlags usage, size_t byteSize, bool mappable, VmaMemoryUsage memoryUsage);
+	GPUBuffer createStaticBuffer(VkBufferUsageFlags usage, const void* data, size_t byteSize);
 	void mapCopyBufferData(const GPUBuffer& buffer, size_t bufferOffset, const void* data, size_t byteSize);
 	void createFallbackTexture();
 

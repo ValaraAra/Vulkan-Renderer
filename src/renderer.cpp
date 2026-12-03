@@ -1693,6 +1693,33 @@ void Renderer::mapCopyBufferData(const GPUBuffer& buffer, size_t bufferOffset, c
 	vmaUnmapMemory(vmaAllocator, buffer.allocation);
 }
 
+GPUBuffer Renderer::createStaticBuffer(VkBufferUsageFlags usage, const void* data, size_t byteSize)
+{
+	ZoneScopedN("Create Static Buffer");
+
+	// Staging buffer
+	GPUBuffer stagingBuffer = createBuffer(VK_BUFFER_USAGE_TRANSFER_SRC_BIT, byteSize, true, VMA_MEMORY_USAGE_AUTO);
+	if (!stagingBuffer.buffer) { throw RenderError("Failed to create static staging buffer."); }
+
+	mapCopyBufferData(stagingBuffer, 0, data, byteSize);
+
+	// Device-local buffer
+	GPUBuffer buffer = createBuffer(usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT, byteSize, false, VMA_MEMORY_USAGE_AUTO);
+	if (!buffer.buffer) { throw RenderError("Failed to create static buffer."); }
+
+	// Copy staged data to VRAM
+	VkCommandBuffer commandBuffer = startTransientCommandBuffer();
+	VkBufferCopy bufferCopy{.srcOffset = 0, .dstOffset = 0, .size = byteSize};
+
+	vkCmdCopyBuffer(commandBuffer, stagingBuffer.buffer, buffer.buffer, 1, &bufferCopy);
+	submitTransientCommandBuffer(commandBuffer);
+
+	// Staging cleanup
+	vmaDestroyBuffer(vmaAllocator, stagingBuffer.buffer, stagingBuffer.allocation);
+
+	return buffer;
+}
+
 void Renderer::createFallbackTexture()
 {
 	ZoneScopedN("Create Fallback Texture");
