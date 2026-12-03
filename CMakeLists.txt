@@ -21,6 +21,7 @@ FetchContent_Declare(
 	GIT_REPOSITORY https://github.com/wolfpld/tracy.git
 	GIT_TAG v0.14.1
 	GIT_SHALLOW TRUE
+	GIT_SUBMODULES ""
 )
 
 FetchContent_MakeAvailable(tracy)
