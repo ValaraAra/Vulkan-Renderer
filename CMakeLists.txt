@@ -57,6 +57,8 @@ add_executable(vulkanapp
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/axes.h"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/controllers.h"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/controllers.cpp"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/culling.h"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/culling.cpp"
 )
 
 target_compile_features(vulkanapp PRIVATE cxx_std_23)
