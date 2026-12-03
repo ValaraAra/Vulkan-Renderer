@@ -216,6 +216,8 @@ void Renderer::loadModel(const Model& model)
 
 		lastRootNodeID = nodeID;
 	}
+
+	buildStaticObjects();
 }
 
 void Renderer::render(const glm::mat4& viewProjectionMatrix)
@@ -280,38 +282,7 @@ void Renderer::render(const glm::mat4& viewProjectionMatrix)
 	++frameIndex;
 	++nextSignalValue;
 
-	// Traverse scene and record MDI draw commands
-	{
-		ZoneScopedN("Traverse Scene");
-
-		buildRenderItems(stagedRenderItems);
-
-		stagedDrawCommands.clear();
-		for (uint32_t i = 0; i < stagedRenderItems.size(); ++i)
-		{
-			stagedDrawCommands.push_back(buildDrawCommand(subMeshes[stagedRenderItems[i].subMeshIndex], i));
-		}
-	}
-
-	// Grow the draw buffers for this frame resource (if the scene outgrew them)
-	const size_t drawCount = stagedDrawCommands.size();
-	if (drawCount > frameResource.drawCapacity)
-	{
-		ZoneScopedN("Recreate Draw Buffers");
-		recreateFrameResourceDrawBuffers(
-			frameResource, std::max(drawCount + InitialDrawBufferSize, frameResource.drawCapacity * 2)
-		);
-	}
-
-	// Upload staged draws into the buffers for this frame resource
-	{
-		ZoneScopedN("Upload Staged Draws");
-
-		std::memcpy(
-			frameResource.indirectDrawPointer, stagedDrawCommands.data(), drawCount * sizeof(VkDrawIndexedIndirectCommand)
-		);
-		std::memcpy(frameResource.renderItemPointer, stagedRenderItems.data(), drawCount * sizeof(RenderItem));
-	}
+	const uint32_t objectCount = static_cast<uint32_t>(staticObjects.size());
 
 	// Record commands for this frame resource
 	{
@@ -414,7 +385,7 @@ void Renderer::render(const glm::mat4& viewProjectionMatrix)
 		GPUBuffer& materialBuffer = buffers[materialBufferID];
 		frameConstants.vertexBufferAddress = vertexBuffer.deviceAddress;
 		frameConstants.materialBufferAddress = materialBuffer.deviceAddress;
-		frameConstants.renderItemsBufferAddress = frameResource.renderItemBuffer.deviceAddress;
+		frameConstants.renderItemsBufferAddress = buffers[objectBufferID].deviceAddress;
 		frameConstants.viewProjection = viewProjectionMatrix;
 
 		// Written immediately to cmd buffer
@@ -458,9 +429,9 @@ void Renderer::render(const glm::mat4& viewProjectionMatrix)
 			// Draw everything!
 			vkCmdDrawIndexedIndirect(
 				frameResource.commandBuffer,
-				frameResource.indirectDrawBuffer.buffer,
+				buffers[unculledDrawBufferID].buffer,
 				0,
-				static_cast<uint32_t>(drawCount),
+				objectCount,
 				sizeof(VkDrawIndexedIndirectCommand)
 			);
 		}
@@ -2060,4 +2031,42 @@ void Renderer::buildRenderItems(std::vector<RenderItem>& items)
 			childNodeID = child.nextSiblingID;
 		}
 	}
+}
+
+void Renderer::buildStaticObjects()
+{
+	ZoneScopedN("Build Static Objects");
+
+	buildRenderItems(staticObjects);
+
+	// World AABB per object
+	objectBounds.clear();
+	objectBounds.reserve(staticObjects.size());
+
+	for (const RenderItem& item : staticObjects)
+	{
+		const SubMesh& subMesh = subMeshes[item.subMeshIndex];
+		objectBounds.push_back(transformAABB(item.worldMatrix, {subMesh.boundsCenter, subMesh.boundsExtent}));
+	}
+
+	if (staticObjects.empty()) { return; }
+
+	// Draw command per object
+	std::vector<VkDrawIndexedIndirectCommand> drawCommands;
+	drawCommands.reserve(staticObjects.size());
+
+	for (uint32_t i = 0; i < staticObjects.size(); ++i)
+	{
+		drawCommands.push_back(buildDrawCommand(subMeshes[staticObjects[i].subMeshIndex], i));
+	}
+
+	// Upload
+	VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
+	objectBufferID = addBuffer(createStaticBuffer(usage, staticObjects.data(), staticObjects.size() * sizeof(RenderItem)));
+	boundsBufferID = addBuffer(createStaticBuffer(usage, objectBounds.data(), objectBounds.size() * sizeof(AABB)));
+	unculledDrawBufferID = addBuffer(createStaticBuffer(
+		VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
+		drawCommands.data(),
+		drawCommands.size() * sizeof(VkDrawIndexedIndirectCommand)
+	));
 }

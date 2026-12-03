@@ -3,6 +3,7 @@
 #include "models.h"
 #include "resources.h"
 #include "scene.h"
+#include "culling.h"
 
 #include <SDL3/SDL_vulkan.h>
 #include <array>
@@ -125,6 +126,7 @@ class Renderer
 
 	VkDrawIndexedIndirectCommand buildDrawCommand(const SubMesh& subMesh, uint32_t firstInstance);
 	void buildRenderItems(std::vector<RenderItem>& items);
+	void buildStaticObjects();
 
   private:
 	constexpr static uint32_t VulkanAPIVersion{VK_API_VERSION_1_4};
@@ -190,6 +192,13 @@ class Renderer
 	std::vector<Texture> textures;
 	std::vector<GPUBuffer> buffers;
 	std::vector<Material> materials;
+
+	// Static object data
+	uint32_t objectBufferID = InvalidIndex;
+	uint32_t boundsBufferID = InvalidIndex;
+	uint32_t unculledDrawBufferID = InvalidIndex;
+	std::vector<RenderItem> staticObjects;
+	std::vector<AABB> objectBounds;
 
 	// Descriptors
 	VkDescriptorSetLayout globalDescriptorSetLayout{VK_NULL_HANDLE};
