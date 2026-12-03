@@ -259,6 +259,19 @@ void ModelLoader::loadMeshes(const tg3_model& model, Model& loadedModel)
 			}
 			vertexOffset += vertexCount;
 
+			// Local AABB
+			glm::vec3 minPosition(std::numeric_limits<float>::max());
+			glm::vec3 maxPosition(std::numeric_limits<float>::lowest());
+
+			for (size_t v = 0; v < vertexCount; ++v)
+			{
+				minPosition = glm::min(minPosition, vertDestination[v].position);
+				maxPosition = glm::max(maxPosition, vertDestination[v].position);
+			}
+			
+			subMesh.boundsCenter = (minPosition + maxPosition) * 0.5f;
+			subMesh.boundsExtent = (maxPosition - minPosition) * 0.5f;
+
 			// Copy index data
 			subMesh.indexStart = indexOffset;
 

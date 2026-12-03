@@ -43,6 +43,8 @@ struct SubMesh
 	size_t indexStart = 0;
 	size_t indexCount = 0;
 	uint32_t materialID = FallbackIndex;
+	glm::vec3 boundsCenter = glm::vec3(0.0f);
+	glm::vec3 boundsExtent = glm::vec3(0.0f);
 };
 
 struct Mesh
