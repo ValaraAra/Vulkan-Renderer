@@ -51,4 +51,5 @@ struct Mesh
 {
 	std::string name;
 	std::vector<SubMesh> subMeshes;
+	uint32_t subMeshStart = 0;
 };

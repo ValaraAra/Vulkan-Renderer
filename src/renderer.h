@@ -38,6 +38,13 @@ struct RenderItem
 	uint32_t subMeshIndex = 0;
 };
 
+struct SubMeshInfo
+{
+	uint32_t indexCount = 0;
+	uint32_t firstIndex = 0;
+	int32_t vertexOffset = 0;
+};
+
 struct FrameResources
 {
 	VkCommandPool commandPool{VK_NULL_HANDLE};
@@ -168,11 +175,13 @@ class Renderer
 
 	// CPU resources
 	std::vector<Mesh> meshes;
+	std::vector<SubMesh> subMeshes;
 
 	// GPU resources
 	uint32_t vertexBufferID = InvalidIndex;
 	uint32_t indexBufferID = InvalidIndex;
 	uint32_t materialBufferID = InvalidIndex;
+	uint32_t subMeshInfoBufferID = InvalidIndex;
 	std::vector<GPUImage> images;
 	std::vector<VkSampler> samplers;
 	std::vector<Texture> textures;

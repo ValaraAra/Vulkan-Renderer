@@ -95,13 +95,16 @@ void Renderer::loadModel(const Model& model)
 		});
 	}
 
-	// Remap meshes
+	// Remap meshes and flatten submeshes
 	for (const Mesh& modelMesh : model.meshes)
 	{
 		Mesh mesh = modelMesh;
+		mesh.subMeshStart = static_cast<uint32_t>(subMeshes.size());
+
 		for (SubMesh& subMesh : mesh.subMeshes)
 		{
 			subMesh.materialID = subMesh.materialID == InvalidIndex ? FallbackIndex : subMesh.materialID + materialsBase;
+			subMeshes.push_back(subMesh);
 		}
 
 		meshes.push_back(std::move(mesh));
@@ -170,6 +173,25 @@ void Renderer::loadModel(const Model& model)
 
 	materialBufferID = addBuffer(materialBuffer);
 	mapCopyBufferData(materialBuffer, 0, materials.data(), materialDataBytes);
+
+	// SubMesh info buffer
+	std::vector<SubMeshInfo> subMeshInfos;
+	subMeshInfos.reserve(subMeshes.size());
+
+	for (const SubMesh& subMesh : subMeshes)
+	{
+		subMeshInfos.push_back({
+			.indexCount = static_cast<uint32_t>(subMesh.indexCount),
+			.firstIndex = static_cast<uint32_t>(subMesh.indexStart),
+			.vertexOffset = static_cast<int32_t>(subMesh.vertexStart),
+		});
+	}
+
+	subMeshInfoBufferID = addBuffer(createStaticBuffer(
+		VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+		subMeshInfos.data(),
+		subMeshInfos.size() * sizeof(SubMeshInfo)
+	));
 
 	// Remap nodes / add to scene
 	for (const ModelNode& modelNode : model.nodes)
