@@ -39,8 +39,8 @@ layout(buffer_reference, scalar) readonly buffer MaterialPtr
 struct RenderItem
 {
 	mat4 worldMatrix;
-	mat3 normalMatrix;
 	uint materialIndex;
+	uint subMeshIndex;
 };
 
 layout(buffer_reference, scalar) readonly buffer RenderItemPtr
@@ -68,8 +68,11 @@ void main()
 	vec4 worldPos = ri.worldMatrix * vec4(vert.position, 1.0);
 	gl_Position = frameConstants.viewProjection * worldPos;
 
+	mat3 worldMat = mat3(ri.worldMatrix);
+	mat3 normalMatrix = mat3(cross(worldMat[1], worldMat[2]), cross(worldMat[2], worldMat[0]), cross(worldMat[0], worldMat[1]));
+
 	outColor = vert.color;
-	outNormal = ri.normalMatrix * vert.normal;
+	outNormal = normalMatrix * vert.normal * sign(determinant(worldMat));
 	outUV = vert.uv;
 	outTextureIndex = mat.textureID;
 	outMaterialBaseColor = mat.baseColor;

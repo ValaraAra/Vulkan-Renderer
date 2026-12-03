@@ -34,8 +34,8 @@ struct GPUBuffer
 struct RenderItem
 {
 	glm::mat4 worldMatrix;
-	glm::mat3 normalMatrix;
 	uint32_t materialIndex = 0;
+	uint32_t subMeshIndex = 0;
 };
 
 struct FrameResources

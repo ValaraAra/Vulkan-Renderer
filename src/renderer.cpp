@@ -302,7 +302,6 @@ void Renderer::render(const glm::mat4& viewProjectionMatrix)
 					stagedRenderItems.push_back(
 						RenderItem{
 							.worldMatrix = worldMatrix,
-							.normalMatrix = glm::transpose(glm::inverse(glm::mat3(worldMatrix))),
 							.materialIndex = subMesh.materialID,
 						}
 					);
