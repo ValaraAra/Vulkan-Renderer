@@ -135,6 +135,8 @@ class Renderer
 	void buildRenderItems(std::vector<RenderItem>& items);
 	void buildStaticObjects();
 
+	uint32_t cullCPU(FrameResources& frameResource, const FrustumPlanes& planes);
+
   private:
 	constexpr static uint32_t VulkanAPIVersion{VK_API_VERSION_1_4};
 	constexpr static uint32_t MaxFramesInFlight{2};

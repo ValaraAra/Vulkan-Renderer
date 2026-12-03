@@ -282,7 +282,15 @@ void Renderer::render(const glm::mat4& viewProjectionMatrix, const glm::mat4& cu
 	++frameIndex;
 	++nextSignalValue;
 
-	const uint32_t objectCount = static_cast<uint32_t>(staticObjects.size());
+	// Determine draw count and buffer based on cull mode
+	VkBuffer drawBuffer = buffers[unculledDrawBufferID].buffer;
+	uint32_t drawCount = static_cast<uint32_t>(staticObjects.size());;
+
+	if (cullMode == CullMode::CPU)
+	{
+		drawBuffer = frameResource.indirectDrawBuffer.buffer;
+		drawCount = cullCPU(frameResource, extractFrustumPlanes(cullViewProjectionMatrix));
+	}
 
 	// Record commands for this frame resource
 	{
@@ -426,12 +434,12 @@ void Renderer::render(const glm::mat4& viewProjectionMatrix, const glm::mat4& cu
 			// Bind the graphics pipeline
 			vkCmdBindPipeline(frameResource.commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
 
-			// Draw everything!
+			// Draw!
 			vkCmdDrawIndexedIndirect(
 				frameResource.commandBuffer,
-				buffers[unculledDrawBufferID].buffer,
+				drawBuffer,
 				0,
-				objectCount,
+				drawCount,
 				sizeof(VkDrawIndexedIndirectCommand)
 			);
 		}
@@ -2069,4 +2077,30 @@ void Renderer::buildStaticObjects()
 		drawCommands.data(),
 		drawCommands.size() * sizeof(VkDrawIndexedIndirectCommand)
 	));
+
+	// Recreate FrameResource draw buffers if needed
+	for (FrameResources& frameResource : frameResources)
+	{
+		if (staticObjects.size() > frameResource.drawCapacity)
+		{
+			recreateFrameResourceDrawBuffers(frameResource, staticObjects.size());
+		}
+	}
+}
+
+uint32_t Renderer::cullCPU(FrameResources& frameResource, const FrustumPlanes& planes)
+{
+	ZoneScopedN("CPU Cull");
+
+	uint32_t visibleCount = 0;
+
+	for (uint32_t i = 0; i < objectBounds.size(); ++i)
+	{
+		if (isAABBVisible(planes, objectBounds[i]))
+		{
+			frameResource.indirectDrawPointer[visibleCount++] = buildDrawCommand(subMeshes[staticObjects[i].subMeshIndex], i);
+		}
+	}
+
+	return visibleCount;
 }

@@ -38,7 +38,7 @@ bool Application::initialize()
 	// Load scene
 	try
 	{
-		const std::filesystem::path path = std::filesystem::path{ASSET_DIR} / "models/gltf/sponza-unity-remaster/scene.gltf";
+		const std::filesystem::path path = std::filesystem::path{ASSET_DIR} / "models/gltf/bistro/scene.gltf";
 
 		Model model = modelLoader.loadGLTF(path);
 		renderer.loadModel(model);
