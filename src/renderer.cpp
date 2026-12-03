@@ -840,6 +840,9 @@ VkPhysicalDevice Renderer::selectPhysicalDevice()
 	vkGetPhysicalDeviceProperties(selectedDevice, &props);
 	std::cout << "Selected physical device: " << props.deviceName << std::endl;
 
+	// Store limits
+	maxDrawIndirectCount = props.limits.maxDrawIndirectCount;
+
 	// Ensure the requested swapchain format is supported
 	uint32_t formatCount = 0;
 	vkGetPhysicalDeviceSurfaceFormatsKHR(selectedDevice, surface, &formatCount, nullptr);
@@ -906,7 +909,8 @@ void Renderer::createDevice()
 		|| !supportedFeatures12.descriptorBindingSampledImageUpdateAfterBind
 		|| !supportedFeatures12.descriptorBindingPartiallyBound || !supportedFeatures12.runtimeDescriptorArray
 		|| !supportedFeatures12.shaderSampledImageArrayNonUniformIndexing || !supportedFeatures.features.shaderInt64
-		|| !supportedFeatures.features.multiDrawIndirect || !supportedFeatures.features.drawIndirectFirstInstance)
+		|| !supportedFeatures.features.multiDrawIndirect || !supportedFeatures.features.drawIndirectFirstInstance
+		|| !supportedFeatures12.drawIndirectCount)
 	{
 		throw RenderError("Physical device does not support required features.");
 	}
@@ -925,6 +929,7 @@ void Renderer::createDevice()
 	VkPhysicalDeviceVulkan12Features enabledFeatures12{
 		.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
 		.pNext = &enabledFeatures13,
+		.drawIndirectCount = VK_TRUE,
 		.descriptorIndexing = VK_TRUE,
 		.shaderSampledImageArrayNonUniformIndexing = VK_TRUE,
 		.descriptorBindingSampledImageUpdateAfterBind = VK_TRUE,

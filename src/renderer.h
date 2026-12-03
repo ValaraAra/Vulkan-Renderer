@@ -136,6 +136,9 @@ class Renderer
 	VkSurfaceKHR surface{VK_NULL_HANDLE};
 	VmaAllocator vmaAllocator{nullptr};
 
+	// Device limits
+	uint32_t maxDrawIndirectCount{0};
+
 	uint32_t graphicsQueueFamilyIndex{UINT32_MAX};
 	VkQueue graphicsQueue{VK_NULL_HANDLE};
 
