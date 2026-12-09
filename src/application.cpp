@@ -188,7 +188,85 @@ void Application::drawUI()
 {
 	ImGui::Begin("Debug UI");
 
-	ImGui::Text("Cull Mode: %s", cullMode == CullMode::None ? "None" : (cullMode == CullMode::CPU ? "CPU" : "GPU"));
+	ImGui::TextUnformatted(renderer.getDeviceName().c_str());
+
+	/*=======================
+		Performance
+	=======================*/
+	ImGui::SeparatorText("Performance");
+
+	const ImGuiIO& imguiIO = ImGui::GetIO();
+	ImGui::Text("%.1f FPS (%.2f ms)", imguiIO.Framerate, 1000.0f / imguiIO.Framerate);
+
+	/*=======================
+		Culling
+	=======================*/
+	ImGui::SeparatorText("Culling");
+
+	// Cull mode
+	int mode = static_cast<int>(cullMode);
+	ImGui::RadioButton("None", &mode, 0);
+	ImGui::SameLine();
+	ImGui::RadioButton("CPU", &mode, 1);
+	ImGui::SameLine();
+	ImGui::RadioButton("GPU", &mode, 2);
+	cullMode = static_cast<CullMode>(mode);
+
+	// Freeze frustum
+	ImGui::Spacing();
+	ImGui::Checkbox("Freeze Frustum", &freezeFrustum);
+
+	/*=======================
+		Camera
+	=======================*/
+	ImGui::SeparatorText("Camera");
+
+	// Controller mode
+	const bool orbit = std::holds_alternative<OrbitController>(cameraController);
+	if (ImGui::RadioButton("Orbit", orbit) && !orbit) { cameraController.emplace<OrbitController>(camera); }
+	ImGui::SameLine();
+	if (ImGui::RadioButton("First person", !orbit) && orbit) { cameraController.emplace<FirstPersonController>(camera); }
+
+	// Active controller (inactive is null)
+	auto* orbitController = std::get_if<OrbitController>(&cameraController);
+	auto* firstPersonController = std::get_if<FirstPersonController>(&cameraController);
+
+	// Position (editable in first person)
+	glm::vec3 cameraPosition = camera.getPosition();
+	glm::vec3& position = firstPersonController ? firstPersonController->position : cameraPosition;
+
+	ImGui::BeginDisabled(!firstPersonController);
+	ImGui::DragFloat3("Position", &position.x, 0.1f, 0.0f, 0.0f, "%.2f");
+	ImGui::EndDisabled();
+
+	// Forward vector
+	glm::vec3 forward = camera.getForward();
+	ImGui::BeginDisabled();
+	ImGui::DragFloat3("Forward", &forward.x, 0.0f, 0.0f, 0.0f, "%.2f");
+	ImGui::EndDisabled();
+
+	// Controller settings
+	if (orbitController)
+	{
+		ImGui::DragFloat3("Target", &orbitController->target.x, 0.1f, 0.0f, 0.0f, "%.2f");
+		ImGui::DragFloat("Distance", &orbitController->distance, 0.1f, 0.5f, camera.getFarPlane(), "%.2f");
+		ImGui::SliderFloat("Rotation speed", &orbitController->rotationSpeed, 0.1f, 5.0f);
+	}
+	else if (firstPersonController)
+	{
+		ImGui::SliderFloat(
+			"Move speed", &firstPersonController->moveSpeed, 0.1f, 50.0f, "%.1f", ImGuiSliderFlags_Logarithmic
+		);
+
+		// Sensitivity (shared log slider)
+		float sensitivity = firstPersonController->yawSensitivity;
+
+		if (ImGui::SliderFloat("Sensitivity", &sensitivity, 0.001f, 0.02f, "%.4f", ImGuiSliderFlags_Logarithmic))
+		{
+			firstPersonController->yawSensitivity = sensitivity;
+			firstPersonController->pitchSensitivity = sensitivity;
+		}
+	}
 
 	ImGui::End();
 }

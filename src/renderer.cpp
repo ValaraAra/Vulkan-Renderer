@@ -833,10 +833,11 @@ VkPhysicalDevice Renderer::selectPhysicalDevice()
 		}
 	}
 
-	// Print selected device name
+	// Store and print selected device name
 	VkPhysicalDeviceProperties props{};
 	vkGetPhysicalDeviceProperties(selectedDevice, &props);
 	std::cout << "Selected physical device: " << props.deviceName << std::endl;
+	deviceName = props.deviceName;
 
 	// Store limits
 	maxDrawIndirectCount = props.limits.maxDrawIndirectCount;

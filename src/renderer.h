@@ -101,6 +101,9 @@ class Renderer
 	void render(const glm::mat4& viewProjectionMatrix, const glm::mat4& cullViewProjectionMatrix, CullMode cullMode);
 	void shutdown();
 
+	std::string getDeviceName() const
+	{ return deviceName; };
+
 	void invalidateSwapchain();
 
   private:
@@ -173,6 +176,7 @@ class Renderer
 	VkInstance vulkanInstance{VK_NULL_HANDLE};
 	VkPhysicalDevice physicalDevice{VK_NULL_HANDLE};
 	VkDevice device{VK_NULL_HANDLE};
+	std::string deviceName{"Unknown Device"};
 	VkSurfaceKHR surface{VK_NULL_HANDLE};
 	VmaAllocator vmaAllocator{nullptr};
 
