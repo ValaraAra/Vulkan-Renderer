@@ -79,7 +79,7 @@ target_compile_definitions(vulkanapp PRIVATE
 if(PROFILING)
 	target_compile_definitions(TracyClient PUBLIC TRACY_ENABLE)
 
-	if(PROFILING)
+	if(PROFILING_ON_DEMAND)
 		target_compile_definitions(TracyClient PUBLIC TRACY_ON_DEMAND)
 	endif()
 endif()
