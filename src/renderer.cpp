@@ -47,6 +47,7 @@ void Renderer::initialize(SDL_Window* sdlWindow)
 	createShaders();
 	createDescriptorSets();
 	pipeline = createGraphicsPipeline();
+	cullPipeline = createCullPipeline();
 	createSyncResources();
 	createCommandBuffers();
 
@@ -282,16 +283,6 @@ void Renderer::render(const glm::mat4& viewProjectionMatrix, const glm::mat4& cu
 	++frameIndex;
 	++nextSignalValue;
 
-	// Determine draw count and buffer based on cull mode
-	VkBuffer drawBuffer = buffers[unculledDrawBufferID].buffer;
-	uint32_t drawCount = static_cast<uint32_t>(staticObjects.size());;
-
-	if (cullMode == CullMode::CPU)
-	{
-		drawBuffer = frameResource.indirectDrawBuffer.buffer;
-		drawCount = cullCPU(frameResource, extractFrustumPlanes(cullViewProjectionMatrix));
-	}
-
 	// Record commands for this frame resource
 	{
 		ZoneScopedN("Record Commands");
@@ -301,6 +292,23 @@ void Renderer::render(const glm::mat4& viewProjectionMatrix, const glm::mat4& cu
 			.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
 		};
 		vkBeginCommandBuffer(frameResource.commandBuffer, &commandBufferBeginInfo);
+
+		// Handle culling
+		VkBuffer drawBuffer = buffers[unculledDrawBufferID].buffer;
+		uint32_t drawCount = static_cast<uint32_t>(staticObjects.size());
+
+		const FrustumPlanes planes = extractFrustumPlanes(cullViewProjectionMatrix);
+
+		if (cullMode == CullMode::CPU)
+		{
+			drawBuffer = frameResource.indirectDrawBuffer.buffer;
+			drawCount = cullCPU(frameResource, planes);
+		}
+		else if (cullMode == CullMode::GPU)
+		{
+			drawBuffer = frameResource.gpuDrawBuffer.buffer;
+			cullGPU(frameResource, planes);
+		}
 
 		// Transition the color and depth images
 		std::vector<VkImageMemoryBarrier2> imageBarriers{
@@ -435,13 +443,16 @@ void Renderer::render(const glm::mat4& viewProjectionMatrix, const glm::mat4& cu
 			vkCmdBindPipeline(frameResource.commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
 
 			// Draw!
-			vkCmdDrawIndexedIndirect(
-				frameResource.commandBuffer,
-				drawBuffer,
-				0,
-				drawCount,
-				sizeof(VkDrawIndexedIndirectCommand)
-			);
+			uint32_t drawStride = sizeof(VkDrawIndexedIndirectCommand);
+
+			if (cullMode == CullMode::GPU)
+			{
+				vkCmdDrawIndexedIndirectCount(frameResource.commandBuffer, drawBuffer, 0, frameResource.countBuffer.buffer, 0, drawCount, drawStride);
+			}
+			else
+			{
+				vkCmdDrawIndexedIndirect(frameResource.commandBuffer, drawBuffer, 0, drawCount, drawStride);
+			}
 		}
 		// End dynamic rendering
 		vkCmdEndRendering(frameResource.commandBuffer);
@@ -621,6 +632,15 @@ void Renderer::shutdown()
 			vkDestroyBuffer(device, frameResource.renderItemBuffer.buffer, nullptr);
 			vmaFreeMemory(vmaAllocator, frameResource.renderItemBuffer.allocation);
 		}
+
+		if (frameResource.gpuDrawBuffer.buffer)
+		{
+			vmaDestroyBuffer(vmaAllocator, frameResource.gpuDrawBuffer.buffer, frameResource.gpuDrawBuffer.allocation);
+		}
+		if (frameResource.countBuffer.buffer)
+		{
+			vmaDestroyBuffer(vmaAllocator, frameResource.countBuffer.buffer, frameResource.countBuffer.allocation);
+		}
 	}
 
 	// Pipeline
@@ -635,6 +655,18 @@ void Renderer::shutdown()
 		pipeline = VK_NULL_HANDLE;
 	}
 
+	// Cull pipeline
+	if (cullPipelineLayout != VK_NULL_HANDLE)
+	{
+		vkDestroyPipelineLayout(device, cullPipelineLayout, nullptr);
+		cullPipelineLayout = VK_NULL_HANDLE;
+	}
+	if (cullPipeline != VK_NULL_HANDLE)
+	{
+		vkDestroyPipeline(device, cullPipeline, nullptr);
+		cullPipeline = VK_NULL_HANDLE;
+	}
+
 	// Shaders
 	if (vertShader != VK_NULL_HANDLE)
 	{
@@ -645,6 +677,11 @@ void Renderer::shutdown()
 	{
 		vkDestroyShaderModule(device, fragShader, nullptr);
 		fragShader = VK_NULL_HANDLE;
+	}
+	if (cullShader != VK_NULL_HANDLE)
+	{
+		vkDestroyShaderModule(device, cullShader, nullptr);
+		cullShader = VK_NULL_HANDLE;
 	}
 
 	destroySwapchain();
@@ -1183,6 +1220,9 @@ void Renderer::createShaders()
 
 	// Fragment shader
 	fragShader = createShaderModule("shader.frag", shaderc_fragment_shader);
+
+	// Cull shader
+	cullShader = createShaderModule("cull.comp", shaderc_compute_shader);
 }
 
 VkPipeline Renderer::createGraphicsPipeline()
@@ -1209,7 +1249,7 @@ VkPipeline Renderer::createGraphicsPipeline()
 
 	if (vkCreatePipelineLayout(device, &pipelineLayoutInfo, nullptr, &pipelineLayout) != VK_SUCCESS)
 	{
-		throw RenderError("Failed to create pipeline layout.");
+		throw RenderError("Failed to create graphics pipeline layout.");
 	}
 
 	// Shader stages
@@ -2078,13 +2118,31 @@ void Renderer::buildStaticObjects()
 		drawCommands.size() * sizeof(VkDrawIndexedIndirectCommand)
 	));
 
-	// Recreate FrameResource draw buffers if needed
+	// Ensure static object count doesnt exceed maxDrawIndirectCount
+	if (staticObjects.size() > maxDrawIndirectCount) { throw RenderError("Scene exceeds maxDrawIndirectCount!"); }
+
+	// Create FrameResource draw buffers
 	for (FrameResources& frameResource : frameResources)
 	{
+		// CPU culling
 		if (staticObjects.size() > frameResource.drawCapacity)
 		{
 			recreateFrameResourceDrawBuffers(frameResource, staticObjects.size());
 		}
+
+		// GPU culling
+		frameResource.gpuDrawBuffer = createBuffer(
+			VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+			staticObjects.size() * sizeof(VkDrawIndexedIndirectCommand),
+			false,
+			VMA_MEMORY_USAGE_AUTO
+		);
+		frameResource.countBuffer = createBuffer(
+			VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+			sizeof(uint32_t),
+			false,
+			VMA_MEMORY_USAGE_AUTO
+		);
 	}
 }
 
@@ -2103,4 +2161,103 @@ uint32_t Renderer::cullCPU(FrameResources& frameResource, const FrustumPlanes& p
 	}
 
 	return visibleCount;
+}
+
+VkPipeline Renderer::createCullPipeline()
+{
+	ZoneScopedN("Create Cull Pipeline");
+
+	// Push constants
+	VkPushConstantRange pushConstantRange{
+		.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
+		.offset = 0,
+		.size = sizeof(CullConstants),
+	};
+
+	// Create pipeline layout
+	VkPipelineLayoutCreateInfo pipelineLayoutInfo{
+		.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+		.pushConstantRangeCount = 1,
+		.pPushConstantRanges = &pushConstantRange,
+	};
+
+	if (vkCreatePipelineLayout(device, &pipelineLayoutInfo, nullptr, &cullPipelineLayout) != VK_SUCCESS)
+	{
+		throw RenderError("Failed to create cull pipeline layout.");
+	}
+
+	// Create cull pipeline
+	VkComputePipelineCreateInfo pipelineInfo{
+		.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+		.stage{
+			.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+			.stage = VK_SHADER_STAGE_COMPUTE_BIT,
+			.module = cullShader,
+			.pName = "main",
+		},
+		.layout = cullPipelineLayout,
+	};
+
+	VkPipeline computePipeline = VK_NULL_HANDLE;
+	if (vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &computePipeline) != VK_SUCCESS)
+	{
+		throw RenderError("Failed to create cull pipeline.");
+	}
+
+	return computePipeline;
+}
+
+void Renderer::cullGPU(FrameResources& frameResource, const FrustumPlanes& planes)
+{
+	VkCommandBuffer commandBuffer = frameResource.commandBuffer;
+	const GPUBuffer& countBuffer = frameResource.countBuffer;
+
+	// Reset visible count
+	vkCmdFillBuffer(commandBuffer, countBuffer.buffer, 0, sizeof(uint32_t), 0);
+
+	// Reset must finish before culling
+	VkMemoryBarrier2 fillBarrier{
+		.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
+		.srcStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
+		.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT,
+		.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+		.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+	};
+	VkDependencyInfo fillDependencyInfo{
+		.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+		.memoryBarrierCount = 1,
+		.pMemoryBarriers = &fillBarrier,
+	};
+	vkCmdPipelineBarrier2(commandBuffer, &fillDependencyInfo);
+	
+	// Dispatch the cull shader
+	const uint32_t objectCount = static_cast<uint32_t>(staticObjects.size());
+	const CullConstants cullConstants{
+		.planes = planes,
+		.boundsAddress = buffers[boundsBufferID].deviceAddress,
+		.objectsAddress = buffers[objectBufferID].deviceAddress,
+		.subMeshesAddress = buffers[subMeshInfoBufferID].deviceAddress,
+		.commandsAddress = frameResource.gpuDrawBuffer.deviceAddress,
+		.countAddress = countBuffer.deviceAddress,
+		.objectCount = objectCount,
+	};
+
+	vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, cullPipeline);
+	vkCmdPushConstants(commandBuffer, cullPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(CullConstants), &cullConstants);
+	vkCmdDispatch(commandBuffer, (objectCount + 63) / 64, 1, 1);
+
+	// Culling must finish before drawing
+	VkMemoryBarrier2 cullBarrier{
+		.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
+		.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+		.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+		.dstStageMask = VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT,
+		.dstAccessMask = VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT,
+	};
+	VkDependencyInfo cullDependencyInfo{
+		.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+		.memoryBarrierCount = 1,
+		.pMemoryBarriers = &cullBarrier,
+	};
+	vkCmdPipelineBarrier2(commandBuffer, &cullDependencyInfo);
 }

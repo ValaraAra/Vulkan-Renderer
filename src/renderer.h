@@ -61,6 +61,8 @@ struct FrameResources
 	VkDescriptorSet descriptorSet{VK_NULL_HANDLE};
 	GPUBuffer indirectDrawBuffer;
 	GPUBuffer renderItemBuffer;
+	GPUBuffer gpuDrawBuffer;
+	GPUBuffer countBuffer;
 	VkDrawIndexedIndirectCommand* indirectDrawPointer = nullptr;
 	RenderItem* renderItemPointer = nullptr;
 	size_t drawCapacity = 0;
@@ -72,6 +74,17 @@ struct FrameConstants
 	uint64_t materialBufferAddress = 0;
 	uint64_t renderItemsBufferAddress = 0;
 	glm::mat4 viewProjection;
+};
+
+struct CullConstants
+{
+	FrustumPlanes planes;
+	uint64_t boundsAddress = 0;
+	uint64_t objectsAddress = 0;
+	uint64_t subMeshesAddress = 0;
+	uint64_t commandsAddress = 0;
+	uint64_t countAddress = 0;
+	uint32_t objectCount = 0;
 };
 
 class RenderError : public std::runtime_error
@@ -137,6 +150,9 @@ class Renderer
 
 	uint32_t cullCPU(FrameResources& frameResource, const FrustumPlanes& planes);
 
+	VkPipeline createCullPipeline();
+	void cullGPU(FrameResources& frameResource, const FrustumPlanes& planes);
+
   private:
 	constexpr static uint32_t VulkanAPIVersion{VK_API_VERSION_1_4};
 	constexpr static uint32_t MaxFramesInFlight{2};
@@ -181,6 +197,11 @@ class Renderer
 
 	VkShaderModule vertShader{VK_NULL_HANDLE};
 	VkShaderModule fragShader{VK_NULL_HANDLE};
+
+	VkPipelineLayout cullPipelineLayout{VK_NULL_HANDLE};
+	VkPipeline cullPipeline{VK_NULL_HANDLE};
+
+	VkShaderModule cullShader{VK_NULL_HANDLE};
 
 	VkSemaphore timelineSemaphore{VK_NULL_HANDLE};
 	std::array<FrameResources, MaxFramesInFlight> frameResources;
