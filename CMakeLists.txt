@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.28)
-project(VulkanRenderer)
+project(VulkanRenderer LANGUAGES CXX)
 
 # Options
 option(PROFILING "Enable Tracy profiling." OFF)
@@ -23,7 +23,6 @@ FetchContent_Declare(
 	GIT_SHALLOW TRUE
 	GIT_SUBMODULES ""
 )
-FetchContent_MakeAvailable(tracy)
 
 FetchContent_Declare(
 	imgui
@@ -32,20 +31,16 @@ FetchContent_Declare(
 	GIT_SHALLOW TRUE
 	GIT_SUBMODULES ""
 )
-FetchContent_MakeAvailable(imgui)
 
-# Set resource path variables
-if(COPY_RESOURCES)
-	set(SHADER_DIR_VALUE "shaders")
-	set(ASSET_DIR_VALUE "assets")
-else()
-	set(SHADER_DIR_VALUE "${CMAKE_CURRENT_SOURCE_DIR}/shaders")
-	set(ASSET_DIR_VALUE "${CMAKE_CURRENT_SOURCE_DIR}/assets")
-endif()
+# Set Tracy options
+set(TRACY_ENABLE ${PROFILING})
+set(TRACY_ON_DEMAND ${PROFILING_ON_DEMAND})
+
+FetchContent_MakeAvailable(tracy imgui)
 
 # External
-add_library(external STATIC "${CMAKE_CURRENT_SOURCE_DIR}/external/tinygltf.cpp")
-target_include_directories(external PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/external")
+add_library(external STATIC external/tinygltf.cpp)
+target_include_directories(external SYSTEM PUBLIC external)
 
 add_library(imgui STATIC
 	"${imgui_SOURCE_DIR}/imgui.cpp"
@@ -56,38 +51,47 @@ add_library(imgui STATIC
 	"${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp"
 	"${imgui_SOURCE_DIR}/backends/imgui_impl_vulkan.cpp"
 )
-target_include_directories(imgui PUBLIC "${imgui_SOURCE_DIR}" "${imgui_SOURCE_DIR}/backends")
+target_include_directories(imgui SYSTEM PUBLIC "${imgui_SOURCE_DIR}" "${imgui_SOURCE_DIR}/backends")
 target_compile_definitions(imgui PUBLIC IMGUI_IMPL_VULKAN_USE_VOLK IMGUI_IMPL_VULKAN_VOLK_FILENAME=<Volk/volk.h>)
 target_link_libraries(imgui PUBLIC Vulkan::volk SDL3::SDL3)
 
 # Main app
 add_executable(vulkanapp
-	"${CMAKE_CURRENT_SOURCE_DIR}/src/main.cpp"
-	"${CMAKE_CURRENT_SOURCE_DIR}/src/application.h"
-	"${CMAKE_CURRENT_SOURCE_DIR}/src/application.cpp"
-	"${CMAKE_CURRENT_SOURCE_DIR}/src/renderer.h"
-	"${CMAKE_CURRENT_SOURCE_DIR}/src/renderer.cpp"
-	"${CMAKE_CURRENT_SOURCE_DIR}/src/utility.h"
-	"${CMAKE_CURRENT_SOURCE_DIR}/src/utility.cpp"
-	"${CMAKE_CURRENT_SOURCE_DIR}/src/camera.h"
-	"${CMAKE_CURRENT_SOURCE_DIR}/src/camera.cpp"
-	"${CMAKE_CURRENT_SOURCE_DIR}/src/models.h"
-	"${CMAKE_CURRENT_SOURCE_DIR}/src/models.cpp"
-	"${CMAKE_CURRENT_SOURCE_DIR}/src/resources.h"
-	"${CMAKE_CURRENT_SOURCE_DIR}/src/scene.h"
-	"${CMAKE_CURRENT_SOURCE_DIR}/src/axes.h"
-	"${CMAKE_CURRENT_SOURCE_DIR}/src/controllers.h"
-	"${CMAKE_CURRENT_SOURCE_DIR}/src/controllers.cpp"
-	"${CMAKE_CURRENT_SOURCE_DIR}/src/culling.h"
-	"${CMAKE_CURRENT_SOURCE_DIR}/src/culling.cpp"
+	src/main.cpp
+	src/application.h
+	src/application.cpp
+	src/renderer.h
+	src/renderer.cpp
+	src/utility.h
+	src/utility.cpp
+	src/camera.h
+	src/camera.cpp
+	src/models.h
+	src/models.cpp
+	src/resources.h
+	src/scene.h
+	src/axes.h
+	src/controllers.h
+	src/controllers.cpp
+	src/culling.h
+	src/culling.cpp
 )
 
 target_compile_features(vulkanapp PRIVATE cxx_std_23)
 
-if (MSVC)
+if(MSVC)
 	target_compile_options(vulkanapp PRIVATE /W4)
 else()
 	target_compile_options(vulkanapp PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
+# Resource paths
+if(COPY_RESOURCES)
+	set(SHADER_DIR_VALUE "shaders")
+	set(ASSET_DIR_VALUE "assets")
+else()
+	set(SHADER_DIR_VALUE "${CMAKE_CURRENT_SOURCE_DIR}/shaders")
+	set(ASSET_DIR_VALUE "${CMAKE_CURRENT_SOURCE_DIR}/assets")
 endif()
 
 target_compile_definitions(vulkanapp PRIVATE
@@ -97,59 +101,30 @@ target_compile_definitions(vulkanapp PRIVATE
 	ASSET_DIR="${ASSET_DIR_VALUE}"
 )
 
-if(PROFILING)
-	target_compile_definitions(TracyClient PUBLIC TRACY_ENABLE)
-
-	if(PROFILING_ON_DEMAND)
-		target_compile_definitions(TracyClient PUBLIC TRACY_ON_DEMAND)
-	endif()
-endif()
-
 target_link_libraries(vulkanapp PRIVATE
 	external
+	imgui
 	Vulkan::volk
 	Vulkan::shaderc_combined
 	SDL3::SDL3
 	glm::glm
 	TracyClient
-	imgui
 )
 
 # Copy resources to build directory
-if (COPY_RESOURCES)
-	file(GLOB_RECURSE SHADERS_RESOURCE_FILES CONFIGURE_DEPENDS
-		LIST_DIRECTORIES false
-		"${CMAKE_CURRENT_SOURCE_DIR}/shaders/*"
-	)
-	
-	file(GLOB_RECURSE ASSETS_RESOURCE_FILES CONFIGURE_DEPENDS
-		LIST_DIRECTORIES false
-		"${CMAKE_CURRENT_SOURCE_DIR}/assets/*"
-	)
-	
-	set(SHADERS_RESOURCE_STAMP "${CMAKE_BINARY_DIR}/shaders_resources.stamp")
-	set(ASSETS_RESOURCE_STAMP "${CMAKE_BINARY_DIR}/assets_resources.stamp")
-	
-	add_custom_command(OUTPUT "${SHADERS_RESOURCE_STAMP}"
-		DEPENDS ${SHADERS_RESOURCE_FILES}
-		COMMAND ${CMAKE_COMMAND} -E rm -rf "$<TARGET_FILE_DIR:vulkanapp>/shaders"
-		COMMAND ${CMAKE_COMMAND} -E copy_directory
-			"${CMAKE_CURRENT_SOURCE_DIR}/shaders"
-			"$<TARGET_FILE_DIR:vulkanapp>/shaders"
-		COMMAND ${CMAKE_COMMAND} -E touch "${SHADERS_RESOURCE_STAMP}"
-	)
-	
-	add_custom_command(OUTPUT "${ASSETS_RESOURCE_STAMP}"
-		DEPENDS ${ASSETS_RESOURCE_FILES}
-		COMMAND ${CMAKE_COMMAND} -E rm -rf "$<TARGET_FILE_DIR:vulkanapp>/assets"
-		COMMAND ${CMAKE_COMMAND} -E copy_directory
-			"${CMAKE_CURRENT_SOURCE_DIR}/assets"
-			"$<TARGET_FILE_DIR:vulkanapp>/assets"
-		COMMAND ${CMAKE_COMMAND} -E touch "${ASSETS_RESOURCE_STAMP}"
-	)
-	
-	add_custom_target(vulkanapp_shaders DEPENDS "${SHADERS_RESOURCE_STAMP}")
-	add_custom_target(vulkanapp_assets DEPENDS "${ASSETS_RESOURCE_STAMP}")
-	
-	add_dependencies(vulkanapp vulkanapp_shaders vulkanapp_assets)
+if(COPY_RESOURCES)
+	foreach(dir shaders assets)
+		file(GLOB_RECURSE files CONFIGURE_DEPENDS LIST_DIRECTORIES false "${CMAKE_CURRENT_SOURCE_DIR}/${dir}/*")
+		set(stamp "${CMAKE_BINARY_DIR}/${dir}_resources.stamp")
+
+		add_custom_command(OUTPUT "${stamp}"
+			DEPENDS ${files}
+			COMMAND ${CMAKE_COMMAND} -E rm -rf "$<TARGET_FILE_DIR:vulkanapp>/${dir}"
+			COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/${dir}" "$<TARGET_FILE_DIR:vulkanapp>/${dir}"
+			COMMAND ${CMAKE_COMMAND} -E touch "${stamp}"
+		)
+
+		add_custom_target(vulkanapp_${dir} DEPENDS "${stamp}")
+		add_dependencies(vulkanapp vulkanapp_${dir})
+	endforeach()
 endif()
