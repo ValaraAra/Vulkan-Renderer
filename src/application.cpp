@@ -1,6 +1,9 @@
 #include "application.h"
 
 #include <filesystem>
+#include <imgui.h>
+#include <imgui_impl_sdl3.h>
+#include <imgui_impl_vulkan.h>
 #include <iostream>
 #include <stb_image.h>
 #include <stdexcept>
@@ -23,6 +26,10 @@ bool Application::initialize()
 		showError("SDL window creation failed! " + std::string(SDL_GetError()));
 		return false;
 	}
+
+	// ImGui initialization
+	ImGui::CreateContext();
+	ImGui_ImplSDL3_InitForVulkan(window);
 
 	// Renderer initialization
 	try
@@ -127,6 +134,13 @@ void Application::run()
 			continue;
 		}
 
+		// Draw UI
+		ImGui_ImplVulkan_NewFrame();
+		ImGui_ImplSDL3_NewFrame();
+		ImGui::NewFrame();
+		drawUI();
+		ImGui::Render();
+
 		// Update camera
 		camera.setAspect(windowWidth / static_cast<float>(windowHeight));
 
@@ -158,9 +172,25 @@ void Application::shutdown()
 {
 	renderer.shutdown();
 
+	if (ImGui::GetCurrentContext())
+	{
+		ImGui_ImplSDL3_Shutdown();
+		ImGui::DestroyContext();
+	}
+
 	if (window) { SDL_DestroyWindow(window); }
 
 	SDL_Quit();
+}
+
+// Draw UI (ImGUI)
+void Application::drawUI()
+{
+	ImGui::Begin("Debug UI");
+
+	ImGui::Text("Cull Mode: %s", cullMode == CullMode::None ? "None" : (cullMode == CullMode::CPU ? "CPU" : "GPU"));
+
+	ImGui::End();
 }
 
 // SDL error message box
@@ -170,6 +200,8 @@ void Application::showError(const std::string& errorMessage)
 // Returns false if further event handling should stop early
 bool Application::handleEvent(SDL_Event& event)
 {
+	ImGui_ImplSDL3_ProcessEvent(&event);
+
 	if (event.type == SDL_EVENT_QUIT)
 	{
 		running = false;
@@ -183,9 +215,11 @@ bool Application::handleEvent(SDL_Event& event)
 	}
 
 	// Clicking into the window captures the mouse
-	if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN && event.button.button == SDL_BUTTON_LEFT)
+	if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN && event.button.button == SDL_BUTTON_LEFT
+		&& !ImGui::GetIO().WantCaptureMouse)
 	{
 		SDL_SetWindowRelativeMouseMode(window, true);
+		ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NoMouse;
 		return true;
 	}
 
@@ -203,6 +237,7 @@ bool Application::handleEvent(SDL_Event& event)
 		if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat && event.key.scancode == SDL_SCANCODE_ESCAPE)
 		{
 			SDL_SetWindowRelativeMouseMode(window, false);
+			ImGui::GetIO().ConfigFlags &= ~ImGuiConfigFlags_NoMouse;
 			return true;
 		}
 

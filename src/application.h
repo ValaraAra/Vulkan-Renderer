@@ -15,6 +15,7 @@ class Application
 	void shutdown();
 
   private:
+	void drawUI();
 	void showError(const std::string& errorMessage);
 	bool handleEvent(SDL_Event& event);
 

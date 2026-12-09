@@ -8,6 +8,7 @@
 #include <cstring>
 #include <filesystem>
 #include <glm/gtc/type_ptr.hpp>
+#include <imgui_impl_vulkan.h>
 #include <iostream>
 #include <tiny_gltf_v3.h> // Replace with fastgltf eventually?
 #include <tracy/Tracy.hpp>
@@ -50,6 +51,7 @@ void Renderer::initialize(SDL_Window* sdlWindow)
 	cullPipeline = createCullPipeline();
 	createSyncResources();
 	createCommandBuffers();
+	initializeImGui();
 
 	for (auto& resource : frameResources)
 	{
@@ -455,6 +457,8 @@ void Renderer::render(const glm::mat4& viewProjectionMatrix, const glm::mat4& cu
 			{
 				vkCmdDrawIndexedIndirect(frameResource.commandBuffer, drawBuffer, 0, drawCount, drawStride);
 			}
+
+			ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), frameResource.commandBuffer);
 		}
 		// End dynamic rendering
 		vkCmdEndRendering(frameResource.commandBuffer);
@@ -567,6 +571,9 @@ void Renderer::shutdown()
 {
 	// Flush GPU first (if device exists)
 	if (device) { vkDeviceWaitIdle(device); }
+
+	// Cleanup imgui
+	if (ImGui::GetCurrentContext() && ImGui::GetIO().BackendRendererUserData) { ImGui_ImplVulkan_Shutdown(); }
 
 	// Descriptor layouts and pool
 	if (globalDescriptorSetLayout) { vkDestroyDescriptorSetLayout(device, globalDescriptorSetLayout, nullptr); }
@@ -2265,4 +2272,34 @@ void Renderer::cullGPU(FrameResources& frameResource, const FrustumPlanes& plane
 		.pMemoryBarriers = &cullBarrier,
 	};
 	vkCmdPipelineBarrier2(commandBuffer, &cullDependencyInfo);
+}
+
+void Renderer::initializeImGui()
+{
+	ImGui_ImplVulkan_InitInfo initInfo{
+		.ApiVersion = VulkanAPIVersion,
+		.Instance = vulkanInstance,
+		.PhysicalDevice = physicalDevice,
+		.Device = device,
+		.QueueFamily = graphicsQueueFamilyIndex,
+		.Queue = graphicsQueue,
+		.DescriptorPoolSize = IMGUI_IMPL_VULKAN_MINIMUM_SAMPLED_IMAGE_POOL_SIZE,
+		.MinImageCount = 2,
+		.ImageCount = static_cast<uint32_t>(swapchainImages.size()),
+
+		// Match the scene pass
+		.PipelineInfoMain =
+			{
+				.PipelineRenderingCreateInfo =
+					{
+						.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
+						.colorAttachmentCount = 1,
+						.pColorAttachmentFormats = &SwapchainFormat,
+						.depthAttachmentFormat = DepthFormat,
+					},
+			},
+		.UseDynamicRendering = true,
+	};
+
+	if (!ImGui_ImplVulkan_Init(&initInfo)) { throw RenderError("Failed to initialize ImGUI!"); }
 }
