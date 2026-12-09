@@ -7,7 +7,6 @@
 #include <tracy/Tracy.hpp>
 #include <variant>
 
-
 bool Application::initialize()
 {
 	// SDL initialization

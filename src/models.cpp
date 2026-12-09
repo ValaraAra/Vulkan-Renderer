@@ -268,7 +268,7 @@ void ModelLoader::loadMeshes(const tg3_model& model, Model& loadedModel)
 				minPosition = glm::min(minPosition, vertDestination[v].position);
 				maxPosition = glm::max(maxPosition, vertDestination[v].position);
 			}
-			
+
 			subMesh.boundsCenter = (minPosition + maxPosition) * 0.5f;
 			subMesh.boundsExtent = (maxPosition - minPosition) * 0.5f;
 

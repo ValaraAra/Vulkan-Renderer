@@ -1,14 +1,13 @@
 #pragma once
 
-#include <glm/glm.hpp>
 #include <array>
+#include <glm/glm.hpp>
 
 struct AABB
 {
 	glm::vec3 center;
 	glm::vec3 extent;
 };
-
 
 using FrustumPlanes = std::array<glm::vec4, 6>;
 FrustumPlanes extractFrustumPlanes(const glm::mat4& viewProjection);

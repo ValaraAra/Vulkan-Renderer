@@ -447,7 +447,9 @@ void Renderer::render(const glm::mat4& viewProjectionMatrix, const glm::mat4& cu
 
 			if (cullMode == CullMode::GPU)
 			{
-				vkCmdDrawIndexedIndirectCount(frameResource.commandBuffer, drawBuffer, 0, frameResource.countBuffer.buffer, 0, drawCount, drawStride);
+				vkCmdDrawIndexedIndirectCount(
+					frameResource.commandBuffer, drawBuffer, 0, frameResource.countBuffer.buffer, 0, drawCount, drawStride
+				);
 			}
 			else
 			{
@@ -2113,9 +2115,7 @@ void Renderer::buildStaticObjects()
 	objectBufferID = addBuffer(createStaticBuffer(usage, staticObjects.data(), staticObjects.size() * sizeof(RenderItem)));
 	boundsBufferID = addBuffer(createStaticBuffer(usage, objectBounds.data(), objectBounds.size() * sizeof(AABB)));
 	unculledDrawBufferID = addBuffer(createStaticBuffer(
-		VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
-		drawCommands.data(),
-		drawCommands.size() * sizeof(VkDrawIndexedIndirectCommand)
+		VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, drawCommands.data(), drawCommands.size() * sizeof(VkDrawIndexedIndirectCommand)
 	));
 
 	// Ensure static object count doesnt exceed maxDrawIndirectCount
@@ -2132,13 +2132,15 @@ void Renderer::buildStaticObjects()
 
 		// GPU culling
 		frameResource.gpuDrawBuffer = createBuffer(
-			VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+			VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT
+				| VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
 			staticObjects.size() * sizeof(VkDrawIndexedIndirectCommand),
 			false,
 			VMA_MEMORY_USAGE_AUTO
 		);
 		frameResource.countBuffer = createBuffer(
-			VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+			VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT
+				| VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
 			sizeof(uint32_t),
 			false,
 			VMA_MEMORY_USAGE_AUTO
@@ -2156,7 +2158,8 @@ uint32_t Renderer::cullCPU(FrameResources& frameResource, const FrustumPlanes& p
 	{
 		if (isAABBVisible(planes, objectBounds[i]))
 		{
-			frameResource.indirectDrawPointer[visibleCount++] = buildDrawCommand(subMeshes[staticObjects[i].subMeshIndex], i);
+			frameResource.indirectDrawPointer[visibleCount++] =
+				buildDrawCommand(subMeshes[staticObjects[i].subMeshIndex], i);
 		}
 	}
 
@@ -2229,7 +2232,7 @@ void Renderer::cullGPU(FrameResources& frameResource, const FrustumPlanes& plane
 		.pMemoryBarriers = &fillBarrier,
 	};
 	vkCmdPipelineBarrier2(commandBuffer, &fillDependencyInfo);
-	
+
 	// Dispatch the cull shader
 	const uint32_t objectCount = static_cast<uint32_t>(staticObjects.size());
 	const CullConstants cullConstants{
@@ -2243,7 +2246,9 @@ void Renderer::cullGPU(FrameResources& frameResource, const FrustumPlanes& plane
 	};
 
 	vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, cullPipeline);
-	vkCmdPushConstants(commandBuffer, cullPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(CullConstants), &cullConstants);
+	vkCmdPushConstants(
+		commandBuffer, cullPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(CullConstants), &cullConstants
+	);
 	vkCmdDispatch(commandBuffer, (objectCount + 63) / 64, 1, 1);
 
 	// Culling must finish before drawing
