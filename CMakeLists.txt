@@ -23,8 +23,16 @@ FetchContent_Declare(
 	GIT_SHALLOW TRUE
 	GIT_SUBMODULES ""
 )
-
 FetchContent_MakeAvailable(tracy)
+
+FetchContent_Declare(
+	imgui
+	GIT_REPOSITORY https://github.com/ocornut/imgui.git
+	GIT_TAG v1.93.1
+	GIT_SHALLOW TRUE
+	GIT_SUBMODULES ""
+)
+FetchContent_MakeAvailable(imgui)
 
 # Set resource path variables
 if(COPY_RESOURCES)
@@ -38,6 +46,19 @@ endif()
 # External
 add_library(external STATIC "${CMAKE_CURRENT_SOURCE_DIR}/external/tinygltf.cpp")
 target_include_directories(external PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/external")
+
+add_library(imgui STATIC
+	"${imgui_SOURCE_DIR}/imgui.cpp"
+	"${imgui_SOURCE_DIR}/imgui_draw.cpp"
+	"${imgui_SOURCE_DIR}/imgui_tables.cpp"
+	"${imgui_SOURCE_DIR}/imgui_widgets.cpp"
+	"${imgui_SOURCE_DIR}/imgui_demo.cpp"
+	"${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp"
+	"${imgui_SOURCE_DIR}/backends/imgui_impl_vulkan.cpp"
+)
+target_include_directories(imgui PUBLIC "${imgui_SOURCE_DIR}" "${imgui_SOURCE_DIR}/backends")
+target_compile_definitions(imgui PUBLIC IMGUI_IMPL_VULKAN_USE_VOLK IMGUI_IMPL_VULKAN_VOLK_FILENAME=<Volk/volk.h>)
+target_link_libraries(imgui PUBLIC Vulkan::volk SDL3::SDL3)
 
 # Main app
 add_executable(vulkanapp
@@ -91,6 +112,7 @@ target_link_libraries(vulkanapp PRIVATE
 	SDL3::SDL3
 	glm::glm
 	TracyClient
+	imgui
 )
 
 # Copy resources to build directory

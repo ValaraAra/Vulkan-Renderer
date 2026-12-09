@@ -1,11 +1,12 @@
 #include "application.h"
 
 #include <filesystem>
+#include <iostream>
 #include <stb_image.h>
 #include <stdexcept>
 #include <tracy/Tracy.hpp>
 #include <variant>
-#include <iostream>
+
 
 bool Application::initialize()
 {
@@ -38,7 +39,7 @@ bool Application::initialize()
 	// Load scene
 	try
 	{
-		const std::filesystem::path path = std::filesystem::path{ASSET_DIR} / "models/gltf/bistro/scene.gltf";
+		const std::filesystem::path path = std::filesystem::path{ASSET_DIR} / "models/gltf/sponza/scene.gltf";
 
 		Model model = modelLoader.loadGLTF(path);
 		renderer.loadModel(model);
