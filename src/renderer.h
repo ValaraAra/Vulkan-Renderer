@@ -23,6 +23,13 @@ enum class CullMode
 	None,
 	CPU,
 	GPU,
+	Validation,
+};
+
+struct ValidationResult
+{
+	uint32_t cpuCount = 0;
+	uint32_t gpuCount = 0;
 };
 
 struct GPUImage
@@ -109,6 +116,8 @@ class Renderer
 	{ return static_cast<uint32_t>(staticObjects.size()); }
 	uint32_t getDrawCount() const
 	{ return lastDrawCount; }
+	const ValidationResult& getValidationResult() const
+	{ return lastValidation; }
 
 	void invalidateSwapchain();
 
@@ -263,4 +272,5 @@ class Renderer
 
 	// Misc
 	uint32_t lastDrawCount{0};
+	ValidationResult lastValidation;
 };

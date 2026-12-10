@@ -217,6 +217,8 @@ void Application::drawUI()
 	ImGui::RadioButton("CPU", &mode, 1);
 	ImGui::SameLine();
 	ImGui::RadioButton("GPU", &mode, 2);
+	ImGui::SameLine();
+	ImGui::RadioButton("Validation", &mode, 3);
 	cullMode = static_cast<CullMode>(mode);
 
 	// Freeze frustum
@@ -230,6 +232,16 @@ void Application::drawUI()
 	const float drawnPercent = objectCount > 0 ? 100.0f * renderer.getDrawCount() / objectCount : 0.0f;
 
 	ImGui::Text("Objects %u, drawn %u, %.0f%%", renderer.getObjectCount(), renderer.getDrawCount(), drawnPercent);
+
+	// Validation result
+	if (cullMode == CullMode::Validation)
+	{
+		const ValidationResult& result = renderer.getValidationResult();
+		const bool match = result.cpuCount == result.gpuCount;
+		const ImVec4 color = match ? ImVec4(0.0f, 1.0f, 0.0f, 1.0f) : ImVec4(1.0f, 0.0f, 0.0f, 1.0f);
+
+		ImGui::TextColored(color, "CPU %u, GPU %u, %s", result.cpuCount, result.gpuCount, match ? "match" : "mismatch!");
+	}
 
 	/*=======================
 		Camera
@@ -351,7 +363,7 @@ bool Application::handleEvent(SDL_Event& event)
 		// C cycles CullMode
 		if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat && event.key.scancode == SDL_SCANCODE_C)
 		{
-			cullMode = static_cast<CullMode>((static_cast<int>(cullMode) + 1) % 3);
+			cullMode = static_cast<CullMode>((static_cast<int>(cullMode) + 1) % 4);
 
 			std::cout << "Cull mode: " << static_cast<int>(cullMode) << std::endl;
 			return true;

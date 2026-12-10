@@ -285,6 +285,10 @@ void Renderer::render(const glm::mat4& viewProjectionMatrix, const glm::mat4& cu
 	++frameIndex;
 	++nextSignalValue;
 
+	// Object and draw count
+	const uint32_t objectCount = static_cast<uint32_t>(staticObjects.size());
+	uint32_t drawCount = objectCount;
+
 	// Record commands for this frame resource
 	{
 		ZoneScopedN("Record Commands");
@@ -296,24 +300,29 @@ void Renderer::render(const glm::mat4& viewProjectionMatrix, const glm::mat4& cu
 		vkBeginCommandBuffer(frameResource.commandBuffer, &commandBufferBeginInfo);
 
 		// Handle culling
-		VkBuffer drawBuffer = buffers[unculledDrawBufferID].buffer;
-		uint32_t drawCount = static_cast<uint32_t>(staticObjects.size());
-
 		const FrustumPlanes planes = extractFrustumPlanes(cullViewProjectionMatrix);
+		VkBuffer drawBuffer = buffers[unculledDrawBufferID].buffer;
 
-		if (cullMode == CullMode::CPU)
+		switch (cullMode)
 		{
-			drawBuffer = frameResource.indirectDrawBuffer.buffer;
-			drawCount = cullCPU(frameResource, planes);
-		}
-		else if (cullMode == CullMode::GPU)
-		{
-			drawBuffer = frameResource.gpuDrawBuffer.buffer;
-			cullGPU(frameResource, planes);
+			case CullMode::None: break;
+			case CullMode::CPU:
+				drawBuffer = frameResource.indirectDrawBuffer.buffer;
+				drawCount = cullCPU(frameResource, planes);
+				break;
+			case CullMode::GPU:
+				drawBuffer = frameResource.gpuDrawBuffer.buffer;
+				drawCount = *frameResource.countPointer; // a frame or two behind
+				cullGPU(frameResource, planes);
+				break;
+			case CullMode::Validation:
+				drawBuffer = frameResource.gpuDrawBuffer.buffer;
+				drawCount = cullCPU(frameResource, planes); // compared with the GPU count after submit
+				cullGPU(frameResource, planes);
+				break;
 		}
 
-		// GPU count will be a frame or two behind
-		lastDrawCount = cullMode == CullMode::GPU ? *frameResource.countPointer : drawCount;
+		lastDrawCount = drawCount;
 
 		// Transition the color and depth images
 		std::vector<VkImageMemoryBarrier2> imageBarriers{
@@ -448,12 +457,13 @@ void Renderer::render(const glm::mat4& viewProjectionMatrix, const glm::mat4& cu
 			vkCmdBindPipeline(frameResource.commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
 
 			// Draw!
-			uint32_t drawStride = sizeof(VkDrawIndexedIndirectCommand);
+			const bool gpuCulled = cullMode == CullMode::GPU || cullMode == CullMode::Validation;
+			const uint32_t drawStride = sizeof(VkDrawIndexedIndirectCommand);
 
-			if (cullMode == CullMode::GPU)
+			if (gpuCulled)
 			{
 				vkCmdDrawIndexedIndirectCount(
-					frameResource.commandBuffer, drawBuffer, 0, frameResource.countBuffer.buffer, 0, drawCount, drawStride
+					frameResource.commandBuffer, drawBuffer, 0, frameResource.countBuffer.buffer, 0, objectCount, drawStride
 				);
 			}
 			else
@@ -567,6 +577,22 @@ void Renderer::render(const glm::mat4& viewProjectionMatrix, const glm::mat4& cu
 			requireSwapchainRecreation = true;
 		}
 		else if (presentResult != VK_SUCCESS) { throw RenderError("Failed to present swapchain image."); }
+	}
+
+	// Wait for this frames GPU cull to finish (in validation mode)
+	if (cullMode == CullMode::Validation)
+	{
+		ZoneScopedN("Validation Wait");
+
+		VkSemaphoreWaitInfo waitInfo{
+			.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
+			.semaphoreCount = 1,
+			.pSemaphores = &timelineSemaphore,
+			.pValues = &signalValue,
+		};
+		vkWaitSemaphores(device, &waitInfo, UINT64_MAX);
+
+		lastValidation = {.cpuCount = drawCount, .gpuCount = *frameResource.countPointer};
 	}
 }
 
