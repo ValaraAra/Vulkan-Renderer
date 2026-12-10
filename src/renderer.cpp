@@ -312,6 +312,9 @@ void Renderer::render(const glm::mat4& viewProjectionMatrix, const glm::mat4& cu
 			cullGPU(frameResource, planes);
 		}
 
+		// GPU count will be a frame or two behind
+		lastDrawCount = cullMode == CullMode::GPU ? *frameResource.countPointer : drawCount;
+
 		// Transition the color and depth images
 		std::vector<VkImageMemoryBarrier2> imageBarriers{
 			{
@@ -582,8 +585,7 @@ void Renderer::shutdown()
 	for (auto& image : images)
 	{
 		vkDestroyImageView(device, image.imageView, nullptr);
-		vkDestroyImage(device, image.image, nullptr);
-		vmaFreeMemory(vmaAllocator, image.allocation);
+		vmaDestroyImage(vmaAllocator, image.image, image.allocation);
 	}
 	images.clear();
 
@@ -595,8 +597,7 @@ void Renderer::shutdown()
 
 	for (auto& buffer : buffers)
 	{
-		vkDestroyBuffer(device, buffer.buffer, nullptr);
-		vmaFreeMemory(vmaAllocator, buffer.allocation);
+		vmaDestroyBuffer(vmaAllocator, buffer.buffer, buffer.allocation);
 	}
 	buffers.clear();
 
@@ -631,15 +632,15 @@ void Renderer::shutdown()
 		if (frameResource.indirectDrawBuffer.buffer)
 		{
 			vmaUnmapMemory(vmaAllocator, frameResource.indirectDrawBuffer.allocation);
-			vkDestroyBuffer(device, frameResource.indirectDrawBuffer.buffer, nullptr);
-			vmaFreeMemory(vmaAllocator, frameResource.indirectDrawBuffer.allocation);
+			vmaDestroyBuffer(
+				vmaAllocator, frameResource.indirectDrawBuffer.buffer, frameResource.indirectDrawBuffer.allocation
+			);
 		}
 
 		if (frameResource.renderItemBuffer.buffer)
 		{
 			vmaUnmapMemory(vmaAllocator, frameResource.renderItemBuffer.allocation);
-			vkDestroyBuffer(device, frameResource.renderItemBuffer.buffer, nullptr);
-			vmaFreeMemory(vmaAllocator, frameResource.renderItemBuffer.allocation);
+			vmaDestroyBuffer(vmaAllocator, frameResource.renderItemBuffer.buffer, frameResource.renderItemBuffer.allocation);
 		}
 
 		if (frameResource.gpuDrawBuffer.buffer)
@@ -648,6 +649,7 @@ void Renderer::shutdown()
 		}
 		if (frameResource.countBuffer.buffer)
 		{
+			vmaUnmapMemory(vmaAllocator, frameResource.countBuffer.allocation);
 			vmaDestroyBuffer(vmaAllocator, frameResource.countBuffer.buffer, frameResource.countBuffer.allocation);
 		}
 	}
@@ -1644,7 +1646,13 @@ Renderer::createImage(VkCommandBuffer commandBuffer, unsigned char* imageData, u
 	return {imageID, stagingBuffer};
 }
 
-GPUBuffer Renderer::createBuffer(VkBufferUsageFlags usage, size_t byteSize, bool mappable, VmaMemoryUsage memoryUsage)
+GPUBuffer Renderer::createBuffer(
+	VkBufferUsageFlags usage,
+	size_t byteSize,
+	bool mappable,
+	VmaMemoryUsage memoryUsage,
+	VkMemoryPropertyFlags memoryProperties
+)
 {
 	ZoneScopedN("Create GPUBuffer");
 
@@ -1660,6 +1668,7 @@ GPUBuffer Renderer::createBuffer(VkBufferUsageFlags usage, size_t byteSize, bool
 	VmaAllocationCreateInfo allocationInfo{
 		.flags = mappable ? VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT : 0u,
 		.usage = memoryUsage,
+		.requiredFlags = memoryProperties,
 	};
 	if (vmaCreateBuffer(vmaAllocator, &bufferInfo, &allocationInfo, &gpuBuffer.buffer, &gpuBuffer.allocation, nullptr)
 		!= VK_SUCCESS)
@@ -1982,15 +1991,13 @@ void Renderer::recreateFrameResourceDrawBuffers(FrameResources& resource, size_t
 	if (resource.indirectDrawBuffer.buffer)
 	{
 		vmaUnmapMemory(vmaAllocator, resource.indirectDrawBuffer.allocation);
-		vkDestroyBuffer(device, resource.indirectDrawBuffer.buffer, nullptr);
-		vmaFreeMemory(vmaAllocator, resource.indirectDrawBuffer.allocation);
+		vmaDestroyBuffer(vmaAllocator, resource.indirectDrawBuffer.buffer, resource.indirectDrawBuffer.allocation);
 	}
 
 	if (resource.renderItemBuffer.buffer)
 	{
 		vmaUnmapMemory(vmaAllocator, resource.renderItemBuffer.allocation);
-		vkDestroyBuffer(device, resource.renderItemBuffer.buffer, nullptr);
-		vmaFreeMemory(vmaAllocator, resource.renderItemBuffer.allocation);
+		vmaDestroyBuffer(vmaAllocator, resource.renderItemBuffer.buffer, resource.renderItemBuffer.allocation);
 	}
 
 	// Set draw capacity
@@ -2150,9 +2157,17 @@ void Renderer::buildStaticObjects()
 			VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT
 				| VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
 			sizeof(uint32_t),
-			false,
-			VMA_MEMORY_USAGE_AUTO
+			true,
+			VMA_MEMORY_USAGE_AUTO,
+			VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
 		);
+		void* countBufferPointer = nullptr;
+		if (vmaMapMemory(vmaAllocator, frameResource.countBuffer.allocation, &countBufferPointer) != VK_SUCCESS)
+		{
+			throw RenderError("Failed to map count buffer.");
+		}
+		frameResource.countPointer = reinterpret_cast<uint32_t*>(countBufferPointer);
+		*frameResource.countPointer = 0;
 	}
 }
 
@@ -2259,13 +2274,13 @@ void Renderer::cullGPU(FrameResources& frameResource, const FrustumPlanes& plane
 	);
 	vkCmdDispatch(commandBuffer, (objectCount + 63) / 64, 1, 1);
 
-	// Culling must finish before drawing
+	// Culling must finish before drawing and reading the count buffer
 	VkMemoryBarrier2 cullBarrier{
 		.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
 		.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
 		.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-		.dstStageMask = VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT,
-		.dstAccessMask = VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT,
+		.dstStageMask = VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_HOST_BIT,
+		.dstAccessMask = VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_2_HOST_READ_BIT,
 	};
 	VkDependencyInfo cullDependencyInfo{
 		.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,

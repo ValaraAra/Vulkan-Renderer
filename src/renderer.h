@@ -63,6 +63,7 @@ struct FrameResources
 	GPUBuffer renderItemBuffer;
 	GPUBuffer gpuDrawBuffer;
 	GPUBuffer countBuffer;
+	uint32_t* countPointer = nullptr;
 	VkDrawIndexedIndirectCommand* indirectDrawPointer = nullptr;
 	RenderItem* renderItemPointer = nullptr;
 	size_t drawCapacity = 0;
@@ -101,8 +102,13 @@ class Renderer
 	void render(const glm::mat4& viewProjectionMatrix, const glm::mat4& cullViewProjectionMatrix, CullMode cullMode);
 	void shutdown();
 
-	std::string getDeviceName() const
-	{ return deviceName; };
+	const std::string& getDeviceName() const
+	{ return deviceName; }
+
+	uint32_t getObjectCount() const
+	{ return static_cast<uint32_t>(staticObjects.size()); }
+	uint32_t getDrawCount() const
+	{ return lastDrawCount; }
 
 	void invalidateSwapchain();
 
@@ -132,7 +138,13 @@ class Renderer
 	void submitTransientCommandBuffer(VkCommandBuffer commandBuffer);
 	std::pair<uint32_t, GPUBuffer>
 	createImage(VkCommandBuffer commandBuffer, unsigned char* imageData, uint32_t width, uint32_t height, int channels);
-	GPUBuffer createBuffer(VkBufferUsageFlags usage, size_t byteSize, bool mappable, VmaMemoryUsage memoryUsage);
+	GPUBuffer createBuffer(
+		VkBufferUsageFlags usage,
+		size_t byteSize,
+		bool mappable,
+		VmaMemoryUsage memoryUsage,
+		VkMemoryPropertyFlags memoryProperties = 0
+	);
 	GPUBuffer createStaticBuffer(VkBufferUsageFlags usage, const void* data, size_t byteSize);
 	void mapCopyBufferData(const GPUBuffer& buffer, size_t bufferOffset, const void* data, size_t byteSize);
 	void createFallbackTexture();
@@ -248,4 +260,7 @@ class Renderer
 	std::vector<std::pair<Node*, glm::mat4>> nodeRenderStack;
 	std::vector<VkDrawIndexedIndirectCommand> stagedDrawCommands;
 	std::vector<RenderItem> stagedRenderItems;
+
+	// Misc
+	uint32_t lastDrawCount{0};
 };

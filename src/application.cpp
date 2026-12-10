@@ -216,6 +216,14 @@ void Application::drawUI()
 	ImGui::Spacing();
 	ImGui::Checkbox("Freeze Frustum", &freezeFrustum);
 
+	// Draw counts
+	ImGui::Spacing();
+
+	const uint32_t objectCount = renderer.getObjectCount();
+	const float drawnPercent = objectCount > 0 ? 100.0f * renderer.getDrawCount() / objectCount : 0.0f;
+
+	ImGui::Text("Objects %u, drawn %u, %.0f%%", renderer.getObjectCount(), renderer.getDrawCount(), drawnPercent);
+
 	/*=======================
 		Camera
 	=======================*/
