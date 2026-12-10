@@ -31,6 +31,13 @@ bool Application::initialize()
 	ImGui::CreateContext();
 	ImGui_ImplSDL3_InitForVulkan(window);
 
+	// Match user display scale
+	const float dpiScale = SDL_GetWindowDisplayScale(window);
+
+	ImGuiStyle& style = ImGui::GetStyle();
+	style.ScaleAllSizes(dpiScale);
+	style.FontScaleDpi = dpiScale;
+
 	// Renderer initialization
 	try
 	{
