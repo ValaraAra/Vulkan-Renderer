@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <glm/glm.hpp>
+#include <optional>
 #include <shaderc/shaderc.hpp>
 #include <stdexcept>
 #include <string>
@@ -53,6 +54,22 @@ struct RenderItem
 	uint32_t subMeshIndex = 0;
 };
 
+// Debug AABB
+struct DebugBox
+{
+	glm::vec3 center;
+	uint32_t color = 0;
+	glm::vec3 extent;
+	uint32_t padding = 0;
+};
+
+// Debug frustum
+struct DebugFrustum
+{
+	glm::mat4 transform;
+	uint32_t color = 0;
+};
+
 struct SubMeshInfo
 {
 	uint32_t indexCount = 0;
@@ -71,6 +88,9 @@ struct FrameResources
 	GPUBuffer gpuDrawBuffer;
 	GPUBuffer countBuffer;
 	uint32_t* countPointer = nullptr;
+	GPUBuffer debugBuffer;
+	VkDrawIndirectCommand* debugCommand = nullptr;
+	DebugBox* debugBoxes = nullptr;
 	VkDrawIndexedIndirectCommand* indirectDrawPointer = nullptr;
 	RenderItem* renderItemPointer = nullptr;
 	size_t drawCapacity = 0;
@@ -92,7 +112,18 @@ struct CullConstants
 	uint64_t subMeshesAddress = 0;
 	uint64_t commandsAddress = 0;
 	uint64_t countAddress = 0;
+	uint64_t debugAddress = 0;
 	uint32_t objectCount = 0;
+	uint32_t debugFirstBox = 0;
+};
+
+struct DebugConstants
+{
+	glm::mat4 viewProjection;
+	glm::mat4 frustumTransform;
+	uint64_t boxesAddress = 0;
+	uint32_t maxBoxes = 0;
+	uint32_t frustumColor = 0;
 };
 
 class RenderError : public std::runtime_error
@@ -106,7 +137,9 @@ class Renderer
   public:
 	void initialize(SDL_Window* window);
 	void loadModel(const Model& model);
-	void render(const glm::mat4& viewProjectionMatrix, const glm::mat4& cullViewProjectionMatrix, CullMode cullMode);
+	void render(
+		const glm::mat4& viewProjectionMatrix, const glm::mat4& cullViewProjectionMatrix, CullMode cullMode, bool showBounds
+	);
 	void shutdown();
 
 	const std::string& getDeviceName() const
@@ -120,6 +153,9 @@ class Renderer
 	{ return lastValidation; }
 
 	void invalidateSwapchain();
+
+	void debugAABB(const AABB& aabb, const glm::vec4& color);
+	void debugFrustum(const glm::mat4& viewProjection, const glm::vec4& color);
 
   private:
 	static VKAPI_ATTR VkBool32 VKAPI_CALL debugCallback(
@@ -175,7 +211,10 @@ class Renderer
 	uint32_t cullCPU(FrameResources& frameResource, const FrustumPlanes& planes);
 
 	VkPipeline createCullPipeline();
-	void cullGPU(FrameResources& frameResource, const FrustumPlanes& planes);
+	void cullGPU(FrameResources& frameResource, const FrustumPlanes& planes, bool writeDebugBoxes);
+
+	void createDebugBuffer(FrameResources& frameResource);
+	VkPipeline createDebugPipeline();
 
 	void initializeImGui();
 
@@ -184,6 +223,7 @@ class Renderer
 	constexpr static uint32_t MaxFramesInFlight{2};
 	constexpr static size_t MaxTextures{1024};
 	constexpr static size_t InitialDrawBufferSize{1024};
+	constexpr static uint32_t MaxDebugBoxes{65536};
 	constexpr static VkFormat SwapchainFormat{VK_FORMAT_B8G8R8A8_SRGB};
 	constexpr static VkFormat DepthFormat{VK_FORMAT_D32_SFLOAT};
 
@@ -230,6 +270,12 @@ class Renderer
 
 	VkShaderModule cullShader{VK_NULL_HANDLE};
 
+	VkPipelineLayout debugPipelineLayout{VK_NULL_HANDLE};
+	VkPipeline debugPipeline{VK_NULL_HANDLE};
+
+	VkShaderModule debugVertShader{VK_NULL_HANDLE};
+	VkShaderModule debugFragShader{VK_NULL_HANDLE};
+
 	VkSemaphore timelineSemaphore{VK_NULL_HANDLE};
 	std::array<FrameResources, MaxFramesInFlight> frameResources;
 
@@ -270,7 +316,9 @@ class Renderer
 	std::vector<VkDrawIndexedIndirectCommand> stagedDrawCommands;
 	std::vector<RenderItem> stagedRenderItems;
 
-	// Misc
+	// Debug
 	uint32_t lastDrawCount{0};
 	ValidationResult lastValidation;
+	std::vector<DebugBox> pendingDebugBoxes;
+	std::optional<DebugFrustum> pendingFrustum;
 };

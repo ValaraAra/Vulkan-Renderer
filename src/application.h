@@ -36,6 +36,7 @@ class Application
 	CullMode cullMode = CullMode::None;
 	glm::mat4 cullViewProjection{1.0f};
 	bool freezeFrustum = false;
+	bool showBounds = false;
 
 	ModelLoader modelLoader;
 

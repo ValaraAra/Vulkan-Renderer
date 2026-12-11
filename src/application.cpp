@@ -158,9 +158,14 @@ void Application::run()
 		try
 		{
 			const glm::mat4 viewProjection = camera.getViewProjection();
-			if (!freezeFrustum) { cullViewProjection = viewProjection; }
 
-			renderer.render(viewProjection, cullViewProjection, cullMode);
+			if (!freezeFrustum) { cullViewProjection = viewProjection; }
+			else
+			{
+				renderer.debugFrustum(cullViewProjection, glm::vec4(1.0f, 0.85f, 0.25f, 1.0f));
+			}
+
+			renderer.render(viewProjection, cullViewProjection, cullMode, showBounds);
 		}
 		catch (const RenderError& error)
 		{
@@ -224,6 +229,8 @@ void Application::drawUI()
 	// Freeze frustum
 	ImGui::Spacing();
 	ImGui::Checkbox("Freeze Frustum", &freezeFrustum);
+	ImGui::SameLine();
+	ImGui::Checkbox("Show Bounds", &showBounds);
 
 	// Draw counts
 	ImGui::Spacing();

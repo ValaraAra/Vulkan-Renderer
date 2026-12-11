@@ -60,6 +60,23 @@ layout(buffer_reference, scalar) buffer CountPtr
 	uint count;
 };
 
+struct DebugBox
+{
+	vec3 center;
+	uint color;
+	vec3 extent;
+	uint padding;
+};
+
+layout(buffer_reference, scalar) buffer DebugBufferPtr
+{
+	uint vertexCount;
+	uint instanceCount;
+	uint firstVertex;
+	uint firstInstance;
+	DebugBox boxes[];
+};
+
 layout(push_constant, scalar) uniform CullConstants
 {
 	vec4 planes[6];
@@ -68,8 +85,13 @@ layout(push_constant, scalar) uniform CullConstants
 	uint64_t subMeshesAddress;
 	uint64_t commandsAddress;
 	uint64_t countAddress;
+	uint64_t debugAddress;
 	uint objectCount;
+	uint debugFirstBox;
 } cullConstants;
+
+const vec4 VisibleColor = vec4(0.0, 1.0, 0.0, 1.0);
+const vec4 CulledColor = vec4(1.0, 0.0, 0.0, 1.0);
 
 void main()
 {
@@ -79,6 +101,8 @@ void main()
 
 	// Equiv to isAABBVisible
 	AABB aabb = AABBPtr(cullConstants.boundsAddress).aabbs[id];
+	
+	bool visible = true;
 	for (int i = 0; i < 6; ++i)
 	{
 		vec4 plane = cullConstants.planes[i];
@@ -87,8 +111,22 @@ void main()
 		float radius = dot(abs(plane.xyz), aabb.extent);
 
 		// Fully outside the plane
-		if (distance + radius < 0.0) { return; }
+		if (distance + radius < 0.0)
+		{
+			visible = false;
+			break;
+		}
 	}
+
+	// Debug box
+	if (cullConstants.debugAddress != 0)
+	{
+		uint color = packUnorm4x8(visible ? VisibleColor : CulledColor);
+
+		DebugBufferPtr(cullConstants.debugAddress).boxes[cullConstants.debugFirstBox + id] = DebugBox(aabb.center, color, aabb.extent, 0);
+	}
+
+	if (!visible) { return; }
 
 	// Visible
 	uint slot = atomicAdd(CountPtr(cullConstants.countAddress).count, 1);

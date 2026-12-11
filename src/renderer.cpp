@@ -7,6 +7,8 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <glm/gtc/matrix_transform.hpp>
+#include <glm/gtc/packing.hpp>
 #include <glm/gtc/type_ptr.hpp>
 #include <imgui_impl_vulkan.h>
 #include <iostream>
@@ -49,6 +51,7 @@ void Renderer::initialize(SDL_Window* sdlWindow)
 	createDescriptorSets();
 	pipeline = createGraphicsPipeline();
 	cullPipeline = createCullPipeline();
+	debugPipeline = createDebugPipeline();
 	createSyncResources();
 	createCommandBuffers();
 	initializeImGui();
@@ -56,6 +59,7 @@ void Renderer::initialize(SDL_Window* sdlWindow)
 	for (auto& resource : frameResources)
 	{
 		recreateFrameResourceDrawBuffers(resource, InitialDrawBufferSize);
+		createDebugBuffer(resource);
 	}
 
 	createFallbackTexture();
@@ -223,7 +227,9 @@ void Renderer::loadModel(const Model& model)
 	buildStaticObjects();
 }
 
-void Renderer::render(const glm::mat4& viewProjectionMatrix, const glm::mat4& cullViewProjectionMatrix, CullMode cullMode)
+void Renderer::render(
+	const glm::mat4& viewProjectionMatrix, const glm::mat4& cullViewProjectionMatrix, CullMode cullMode, bool showBounds
+)
 {
 	ZoneScopedN("Render");
 
@@ -277,6 +283,8 @@ void Renderer::render(const glm::mat4& viewProjectionMatrix, const glm::mat4& cu
 	{
 		recreateImageAcquiredSemaphore(frameResource);
 		requireSwapchainRecreation = true;
+		pendingDebugBoxes.clear();
+		pendingFrustum.reset();
 		return;
 	}
 	else if (acquireResult != VK_SUCCESS) { throw RenderError("Failed to acquire next swapchain image."); }
@@ -301,6 +309,9 @@ void Renderer::render(const glm::mat4& viewProjectionMatrix, const glm::mat4& cu
 
 		// Handle culling
 		const FrustumPlanes planes = extractFrustumPlanes(cullViewProjectionMatrix);
+		const bool gpuCulled = cullMode == CullMode::GPU || cullMode == CullMode::Validation;
+		const bool gpuDebugBoxes = gpuCulled && showBounds && pendingDebugBoxes.size() + objectCount <= MaxDebugBoxes;
+
 		VkBuffer drawBuffer = buffers[unculledDrawBufferID].buffer;
 
 		switch (cullMode)
@@ -313,16 +324,34 @@ void Renderer::render(const glm::mat4& viewProjectionMatrix, const glm::mat4& cu
 			case CullMode::GPU:
 				drawBuffer = frameResource.gpuDrawBuffer.buffer;
 				drawCount = *frameResource.countPointer; // a frame or two behind
-				cullGPU(frameResource, planes);
+				cullGPU(frameResource, planes, gpuDebugBoxes);
 				break;
 			case CullMode::Validation:
 				drawBuffer = frameResource.gpuDrawBuffer.buffer;
 				drawCount = cullCPU(frameResource, planes); // compared with the GPU count after submit
-				cullGPU(frameResource, planes);
+				cullGPU(frameResource, planes, gpuDebugBoxes);
 				break;
 		}
 
 		lastDrawCount = drawCount;
+
+		// Create AABB debug boxes for culling
+		if (showBounds && !gpuCulled)
+		{
+			const glm::vec4 visibleColor(0.0f, 1.0f, 0.0f, 1.0f);
+			const glm::vec4 culledColor(1.0f, 0.0f, 0.0f, 1.0f);
+
+			for (const AABB& bounds : objectBounds)
+			{
+				debugAABB(bounds, isAABBVisible(planes, bounds) ? visibleColor : culledColor);
+			}
+		}
+
+		// Upload AABB debug boxes
+		std::ranges::copy(pendingDebugBoxes, frameResource.debugBoxes);
+		const uint32_t debugBoxCount = static_cast<uint32_t>(pendingDebugBoxes.size()) + (gpuDebugBoxes ? objectCount : 0);
+		*frameResource.debugCommand = {.vertexCount = 24, .instanceCount = debugBoxCount};
+		pendingDebugBoxes.clear();
 
 		// Transition the color and depth images
 		std::vector<VkImageMemoryBarrier2> imageBarriers{
@@ -457,7 +486,6 @@ void Renderer::render(const glm::mat4& viewProjectionMatrix, const glm::mat4& cu
 			vkCmdBindPipeline(frameResource.commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
 
 			// Draw!
-			const bool gpuCulled = cullMode == CullMode::GPU || cullMode == CullMode::Validation;
 			const uint32_t drawStride = sizeof(VkDrawIndexedIndirectCommand);
 
 			if (gpuCulled)
@@ -469,6 +497,48 @@ void Renderer::render(const glm::mat4& viewProjectionMatrix, const glm::mat4& cu
 			else
 			{
 				vkCmdDrawIndexedIndirect(frameResource.commandBuffer, drawBuffer, 0, drawCount, drawStride);
+			}
+
+			// Debug boxes
+			const DebugConstants debugConstants{
+				.viewProjection = viewProjectionMatrix,
+				.boxesAddress = frameResource.debugBuffer.deviceAddress + sizeof(VkDrawIndirectCommand),
+				.maxBoxes = MaxDebugBoxes,
+			};
+
+			vkCmdBindPipeline(frameResource.commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, debugPipeline);
+			vkCmdPushConstants(
+				frameResource.commandBuffer,
+				debugPipelineLayout,
+				VK_SHADER_STAGE_VERTEX_BIT,
+				0,
+				sizeof(DebugConstants),
+				&debugConstants
+			);
+			vkCmdDrawIndirect(
+				frameResource.commandBuffer, frameResource.debugBuffer.buffer, 0, 1, sizeof(VkDrawIndirectCommand)
+			);
+
+			// Frozen frustum
+			if (pendingFrustum)
+			{
+				const DebugConstants frustumConstants{
+					.viewProjection = viewProjectionMatrix,
+					.frustumTransform = pendingFrustum->transform,
+					.frustumColor = pendingFrustum->color,
+				};
+
+				vkCmdPushConstants(
+					frameResource.commandBuffer,
+					debugPipelineLayout,
+					VK_SHADER_STAGE_VERTEX_BIT,
+					0,
+					sizeof(DebugConstants),
+					&frustumConstants
+				);
+				vkCmdDraw(frameResource.commandBuffer, 24, 1, 0, 0);
+
+				pendingFrustum.reset();
 			}
 
 			ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), frameResource.commandBuffer);
@@ -678,6 +748,11 @@ void Renderer::shutdown()
 			vmaUnmapMemory(vmaAllocator, frameResource.countBuffer.allocation);
 			vmaDestroyBuffer(vmaAllocator, frameResource.countBuffer.buffer, frameResource.countBuffer.allocation);
 		}
+		if (frameResource.debugBuffer.buffer)
+		{
+			vmaUnmapMemory(vmaAllocator, frameResource.debugBuffer.allocation);
+			vmaDestroyBuffer(vmaAllocator, frameResource.debugBuffer.buffer, frameResource.debugBuffer.allocation);
+		}
 	}
 
 	// Pipeline
@@ -704,6 +779,18 @@ void Renderer::shutdown()
 		cullPipeline = VK_NULL_HANDLE;
 	}
 
+	// Debug pipeline
+	if (debugPipelineLayout != VK_NULL_HANDLE)
+	{
+		vkDestroyPipelineLayout(device, debugPipelineLayout, nullptr);
+		debugPipelineLayout = VK_NULL_HANDLE;
+	}
+	if (debugPipeline != VK_NULL_HANDLE)
+	{
+		vkDestroyPipeline(device, debugPipeline, nullptr);
+		debugPipeline = VK_NULL_HANDLE;
+	}
+
 	// Shaders
 	if (vertShader != VK_NULL_HANDLE)
 	{
@@ -719,6 +806,16 @@ void Renderer::shutdown()
 	{
 		vkDestroyShaderModule(device, cullShader, nullptr);
 		cullShader = VK_NULL_HANDLE;
+	}
+	if (debugVertShader != VK_NULL_HANDLE)
+	{
+		vkDestroyShaderModule(device, debugVertShader, nullptr);
+		debugVertShader = VK_NULL_HANDLE;
+	}
+	if (debugFragShader != VK_NULL_HANDLE)
+	{
+		vkDestroyShaderModule(device, debugFragShader, nullptr);
+		debugFragShader = VK_NULL_HANDLE;
 	}
 
 	destroySwapchain();
@@ -1261,6 +1358,10 @@ void Renderer::createShaders()
 
 	// Cull shader
 	cullShader = createShaderModule("cull.comp", shaderc_compute_shader);
+
+	// Debug box shaders
+	debugVertShader = createShaderModule("debug.vert", shaderc_vertex_shader);
+	debugFragShader = createShaderModule("debug.frag", shaderc_fragment_shader);
 }
 
 VkPipeline Renderer::createGraphicsPipeline()
@@ -2185,7 +2286,8 @@ void Renderer::buildStaticObjects()
 			sizeof(uint32_t),
 			true,
 			VMA_MEMORY_USAGE_AUTO,
-			VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
+			VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
+				| VK_MEMORY_PROPERTY_HOST_COHERENT_BIT // BAR
 		);
 		void* countBufferPointer = nullptr;
 		if (vmaMapMemory(vmaAllocator, frameResource.countBuffer.allocation, &countBufferPointer) != VK_SUCCESS)
@@ -2259,7 +2361,7 @@ VkPipeline Renderer::createCullPipeline()
 	return computePipeline;
 }
 
-void Renderer::cullGPU(FrameResources& frameResource, const FrustumPlanes& planes)
+void Renderer::cullGPU(FrameResources& frameResource, const FrustumPlanes& planes, bool writeDebugBoxes)
 {
 	VkCommandBuffer commandBuffer = frameResource.commandBuffer;
 	const GPUBuffer& countBuffer = frameResource.countBuffer;
@@ -2291,7 +2393,9 @@ void Renderer::cullGPU(FrameResources& frameResource, const FrustumPlanes& plane
 		.subMeshesAddress = buffers[subMeshInfoBufferID].deviceAddress,
 		.commandsAddress = frameResource.gpuDrawBuffer.deviceAddress,
 		.countAddress = countBuffer.deviceAddress,
+		.debugAddress = writeDebugBoxes ? frameResource.debugBuffer.deviceAddress : 0,
 		.objectCount = objectCount,
+		.debugFirstBox = static_cast<uint32_t>(pendingDebugBoxes.size()),
 	};
 
 	vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, cullPipeline);
@@ -2305,8 +2409,10 @@ void Renderer::cullGPU(FrameResources& frameResource, const FrustumPlanes& plane
 		.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
 		.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
 		.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-		.dstStageMask = VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_HOST_BIT,
-		.dstAccessMask = VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_2_HOST_READ_BIT,
+		.dstStageMask =
+			VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_HOST_BIT,
+		.dstAccessMask =
+			VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_HOST_READ_BIT,
 	};
 	VkDependencyInfo cullDependencyInfo{
 		.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
@@ -2314,6 +2420,175 @@ void Renderer::cullGPU(FrameResources& frameResource, const FrustumPlanes& plane
 		.pMemoryBarriers = &cullBarrier,
 	};
 	vkCmdPipelineBarrier2(commandBuffer, &cullDependencyInfo);
+}
+
+void Renderer::debugAABB(const AABB& aabb, const glm::vec4& color)
+{
+	if (pendingDebugBoxes.size() < MaxDebugBoxes)
+	{
+		pendingDebugBoxes.push_back({.center = aabb.center, .color = glm::packUnorm4x8(color), .extent = aabb.extent});
+	}
+}
+
+void Renderer::debugFrustum(const glm::mat4& viewProjection, const glm::vec4& color)
+{
+	const glm::mat4 cubeToDepth = glm::scale(glm::translate(glm::mat4(1.0f), {0.0f, 0.0f, 0.5f}), {1.0f, 1.0f, 0.5f});
+	pendingFrustum =
+		DebugFrustum{.transform = glm::inverse(viewProjection) * cubeToDepth, .color = glm::packUnorm4x8(color)};
+}
+
+void Renderer::createDebugBuffer(FrameResources& frameResource)
+{
+	frameResource.debugBuffer = createBuffer(
+		VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+		sizeof(VkDrawIndirectCommand) + MaxDebugBoxes * sizeof(DebugBox),
+		true,
+		VMA_MEMORY_USAGE_AUTO,
+		VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
+			| VK_MEMORY_PROPERTY_HOST_COHERENT_BIT // BAR
+	);
+
+	void* debugBufferPointer = nullptr;
+	if (vmaMapMemory(vmaAllocator, frameResource.debugBuffer.allocation, &debugBufferPointer) != VK_SUCCESS)
+	{
+		throw RenderError("Failed to map debug buffer.");
+	}
+	frameResource.debugCommand = static_cast<VkDrawIndirectCommand*>(debugBufferPointer);
+	frameResource.debugBoxes = reinterpret_cast<DebugBox*>(frameResource.debugCommand + 1);
+	*frameResource.debugCommand = {.vertexCount = 24};
+}
+
+VkPipeline Renderer::createDebugPipeline()
+{
+	ZoneScopedN("Create Debug Pipeline");
+
+	// Push constants
+	VkPushConstantRange pushConstantRange{
+		.stageFlags = VK_SHADER_STAGE_VERTEX_BIT,
+		.offset = 0,
+		.size = sizeof(DebugConstants),
+	};
+
+	// Create pipeline layout
+	VkPipelineLayoutCreateInfo pipelineLayoutInfo{
+		.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+		.pushConstantRangeCount = 1,
+		.pPushConstantRanges = &pushConstantRange,
+	};
+
+	if (vkCreatePipelineLayout(device, &pipelineLayoutInfo, nullptr, &debugPipelineLayout) != VK_SUCCESS)
+	{
+		throw RenderError("Failed to create debug pipeline layout!");
+	}
+
+	// Shader stages
+	const char* entryPoint = "main";
+	std::array<VkPipelineShaderStageCreateInfo, 2> shaderStages{{
+		{
+			.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+			.stage = VK_SHADER_STAGE_VERTEX_BIT,
+			.module = debugVertShader,
+			.pName = entryPoint,
+		},
+		{
+			.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+			.stage = VK_SHADER_STAGE_FRAGMENT_BIT,
+			.module = debugFragShader,
+			.pName = entryPoint,
+		},
+	}};
+
+	// Vertex input state (none)
+	VkPipelineVertexInputStateCreateInfo vertexInputInfo{
+		.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
+	};
+
+	// Input assembly state (line list)
+	VkPipelineInputAssemblyStateCreateInfo inputAssemblyInfo{
+		.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
+		.topology = VK_PRIMITIVE_TOPOLOGY_LINE_LIST,
+	};
+
+	// Depth stencil state (no writes)
+	VkPipelineDepthStencilStateCreateInfo depthStencilInfo{
+		.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
+		.depthTestEnable = VK_TRUE,
+		.depthWriteEnable = VK_FALSE,
+		.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL,
+	};
+
+	// Viewport & scissor state (dynamic)
+	VkPipelineViewportStateCreateInfo viewportInfo{
+		.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
+		.viewportCount = 1,
+		.scissorCount = 1,
+	};
+
+	// Rasterization state
+	VkPipelineRasterizationStateCreateInfo rasterizationInfo{
+		.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
+		.polygonMode = VK_POLYGON_MODE_FILL,
+		.cullMode = VK_CULL_MODE_NONE,
+		.lineWidth = 1.0f,
+	};
+
+	// Multisample state (none)
+	VkPipelineMultisampleStateCreateInfo multisampleInfo{
+		.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
+		.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT,
+	};
+
+	// Color blend state (blending disabled)
+	VkPipelineColorBlendAttachmentState colorBlendAttachment{
+		.blendEnable = VK_FALSE,
+		.colorWriteMask =
+			VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT,
+	};
+	VkPipelineColorBlendStateCreateInfo colorBlendInfo{
+		.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
+		.attachmentCount = 1,
+		.pAttachments = &colorBlendAttachment,
+	};
+
+	// Dynamic state (viewport & scissor)
+	std::array<VkDynamicState, 2> dynamicStates{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+	VkPipelineDynamicStateCreateInfo dynamicStateInfo{
+		.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
+		.dynamicStateCount = static_cast<uint32_t>(dynamicStates.size()),
+		.pDynamicStates = dynamicStates.data(),
+	};
+
+	// Dynamic rendering info
+	VkPipelineRenderingCreateInfo renderingInfo{
+		.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
+		.colorAttachmentCount = 1,
+		.pColorAttachmentFormats = &SwapchainFormat,
+		.depthAttachmentFormat = DepthFormat,
+	};
+
+	VkGraphicsPipelineCreateInfo pipelineInfo{
+		.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
+		.pNext = &renderingInfo,
+		.stageCount = static_cast<uint32_t>(shaderStages.size()),
+		.pStages = shaderStages.data(),
+		.pVertexInputState = &vertexInputInfo,
+		.pInputAssemblyState = &inputAssemblyInfo,
+		.pViewportState = &viewportInfo,
+		.pRasterizationState = &rasterizationInfo,
+		.pMultisampleState = &multisampleInfo,
+		.pDepthStencilState = &depthStencilInfo,
+		.pColorBlendState = &colorBlendInfo,
+		.pDynamicState = &dynamicStateInfo,
+		.layout = debugPipelineLayout,
+	};
+
+	VkPipeline graphicsPipeline = VK_NULL_HANDLE;
+	if (vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &graphicsPipeline) != VK_SUCCESS)
+	{
+		throw RenderError("Failed to create debug pipeline.");
+	}
+
+	return graphicsPipeline;
 }
 
 void Renderer::initializeImGui()
