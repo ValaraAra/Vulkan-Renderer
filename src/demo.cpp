@@ -31,6 +31,9 @@ constexpr std::array<glm::vec2, 4> FaceCorners{
 
 constexpr float OccluderCellSize = 32.0f;
 
+// Max attempts before accepting an overlap
+constexpr uint32_t MaxPlacementAttempts = 16;
+
 // Smallest per-axis scale relative to size
 constexpr float MinStretch = 0.25f;
 
@@ -56,7 +59,7 @@ glm::vec3 randomVec3(std::mt19937& rng)
 // Random point inside a sphere (rejection sampled)
 glm::vec3 randomInSphere(std::mt19937& rng, float radius)
 {
-	glm::vec3 point;
+	glm::vec3 point(1.0f);
 
 	while (glm::dot(point, point) > 1.0f)
 	{
@@ -168,7 +171,7 @@ Model generateDemoScene(const DemoSceneSettings& settings)
 		glm::vec3 scale;
 		bool overlaps = true;
 
-		while (overlaps)
+		for (uint32_t attempt = 0; overlaps && attempt < MaxPlacementAttempts; ++attempt)
 		{
 			position = randomInSphere(rng, settings.worldRadius);
 			scale = randomScale(rng, settings.minObjectSize, settings.maxObjectSize);
