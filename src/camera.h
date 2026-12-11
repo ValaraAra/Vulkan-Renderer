@@ -24,6 +24,8 @@ class Camera
 	glm::vec3 getForward() const
 	{ return orientation * Direction::Forward; }
 
+	float getFovDeg() const
+	{ return fovDeg; }
 	float getNearPlane() const
 	{ return nearPlane; }
 	float getFarPlane() const

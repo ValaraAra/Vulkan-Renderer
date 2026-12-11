@@ -12,6 +12,7 @@
 #include <glm/gtc/type_ptr.hpp>
 #include <imgui_impl_vulkan.h>
 #include <iostream>
+#include <limits>
 #include <tiny_gltf_v3.h> // Replace with fastgltf eventually?
 #include <tracy/Tracy.hpp>
 #include <unordered_map>
@@ -289,6 +290,7 @@ void Renderer::unloadScene()
 	subMeshes.clear();
 	staticObjects.clear();
 	objectBounds.clear();
+	sceneBounds = {};
 
 	scene = Scene{};
 	scene.initialize(InitialDrawBufferSize);
@@ -2311,17 +2313,26 @@ void Renderer::buildStaticObjects()
 
 	buildRenderItems(staticObjects);
 
-	// World AABB per object
+	// World AABB per object, and the scene AABB around them
 	objectBounds.clear();
 	objectBounds.reserve(staticObjects.size());
+
+	glm::vec3 sceneMin(std::numeric_limits<float>::max());
+	glm::vec3 sceneMax(std::numeric_limits<float>::lowest());
 
 	for (const RenderItem& item : staticObjects)
 	{
 		const SubMesh& subMesh = subMeshes[item.subMeshIndex];
-		objectBounds.push_back(transformAABB(item.worldMatrix, {subMesh.boundsCenter, subMesh.boundsExtent}));
+		const AABB& bounds =
+			objectBounds.emplace_back(transformAABB(item.worldMatrix, {subMesh.boundsCenter, subMesh.boundsExtent}));
+
+		sceneMin = glm::min(sceneMin, bounds.center - bounds.extent);
+		sceneMax = glm::max(sceneMax, bounds.center + bounds.extent);
 	}
 
 	if (staticObjects.empty()) { return; }
+
+	sceneBounds = {.center = 0.5f * (sceneMin + sceneMax), .extent = 0.5f * (sceneMax - sceneMin)};
 
 	// Draw command per object
 	std::vector<VkDrawIndexedIndirectCommand> drawCommands;

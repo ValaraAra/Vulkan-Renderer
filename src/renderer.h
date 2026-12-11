@@ -152,6 +152,8 @@ class Renderer
 	{ return lastDrawCount; }
 	const ValidationResult& getValidationResult() const
 	{ return lastValidation; }
+	const AABB& getSceneBounds() const
+	{ return sceneBounds; }
 
 	void invalidateSwapchain();
 
@@ -303,6 +305,7 @@ class Renderer
 	uint32_t unculledDrawBufferID = InvalidIndex;
 	std::vector<RenderItem> staticObjects;
 	std::vector<AABB> objectBounds;
+	AABB sceneBounds{};
 
 	// Descriptors
 	VkDescriptorSetLayout globalDescriptorSetLayout{VK_NULL_HANDLE};

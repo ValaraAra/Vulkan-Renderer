@@ -1,6 +1,7 @@
 #include "application.h"
 
 #include <algorithm>
+#include <cmath>
 #include <filesystem>
 #include <format>
 #include <imgui.h>
@@ -162,6 +163,13 @@ void Application::run()
 					}
 
 					loadedScene = *pendingScene;
+
+					// Frame the scene (orbit)
+					const AABB& bounds = renderer.getSceneBounds();
+
+					OrbitController& orbit = cameraController.emplace<OrbitController>(camera);
+					orbit.target = bounds.center;
+					orbit.distance = glm::length(bounds.extent) / std::sin(glm::radians(0.5f * camera.getFovDeg()));
 				}
 			}
 			catch (const std::runtime_error& error)
