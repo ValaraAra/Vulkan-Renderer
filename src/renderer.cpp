@@ -227,6 +227,79 @@ void Renderer::loadModel(const Model& model)
 	buildStaticObjects();
 }
 
+// Frees everything loadModel created (besdies fallbacks)
+void Renderer::unloadScene()
+{
+	ZoneScopedN("Unload Scene");
+
+	vkDeviceWaitIdle(device);
+
+	// Model and static object buffers
+	for (GPUBuffer& buffer : buffers)
+	{
+		vmaDestroyBuffer(vmaAllocator, buffer.buffer, buffer.allocation);
+	}
+	buffers.clear();
+
+	vertexBufferID = InvalidIndex;
+	indexBufferID = InvalidIndex;
+	materialBufferID = InvalidIndex;
+	subMeshInfoBufferID = InvalidIndex;
+	objectBufferID = InvalidIndex;
+	boundsBufferID = InvalidIndex;
+	unculledDrawBufferID = InvalidIndex;
+
+	// GPU culling buffers
+	for (FrameResources& frameResource : frameResources)
+	{
+		if (frameResource.gpuDrawBuffer.buffer)
+		{
+			vmaDestroyBuffer(vmaAllocator, frameResource.gpuDrawBuffer.buffer, frameResource.gpuDrawBuffer.allocation);
+			frameResource.gpuDrawBuffer = {};
+		}
+		if (frameResource.countBuffer.buffer)
+		{
+			vmaUnmapMemory(vmaAllocator, frameResource.countBuffer.allocation);
+			vmaDestroyBuffer(vmaAllocator, frameResource.countBuffer.buffer, frameResource.countBuffer.allocation);
+			frameResource.countBuffer = {};
+			frameResource.countPointer = nullptr;
+		}
+	}
+
+	// Images and samplers
+	for (size_t i = FallbackIndex + 1; i < images.size(); ++i)
+	{
+		vkDestroyImageView(device, images[i].imageView, nullptr);
+		vmaDestroyImage(vmaAllocator, images[i].image, images[i].allocation);
+	}
+	images.resize(FallbackIndex + 1);
+
+	for (size_t i = FallbackIndex + 1; i < samplers.size(); ++i)
+	{
+		vkDestroySampler(device, samplers[i], nullptr);
+	}
+	samplers.resize(FallbackIndex + 1);
+
+	// Textures and materials
+	textures.resize(FallbackIndex + 1);
+	materials.resize(FallbackIndex + 1);
+
+	// CPU scene data
+	meshes.clear();
+	subMeshes.clear();
+	staticObjects.clear();
+	objectBounds.clear();
+
+	scene = Scene{};
+	scene.initialize(InitialDrawBufferSize);
+	rootNodeID = InvalidIndex;
+	lastRootNodeID = InvalidIndex;
+
+	// Debug stats
+	lastDrawCount = 0;
+	lastValidation = {};
+}
+
 void Renderer::render(
 	const glm::mat4& viewProjectionMatrix, const glm::mat4& cullViewProjectionMatrix, CullMode cullMode, bool showBounds
 )
@@ -297,6 +370,10 @@ void Renderer::render(
 	const uint32_t objectCount = static_cast<uint32_t>(staticObjects.size());
 	uint32_t drawCount = objectCount;
 
+	// Empty scene skips culling and the scene draw
+	const bool hasScene = objectCount > 0;
+	if (!hasScene) { cullMode = CullMode::None; }
+
 	// Record commands for this frame resource
 	{
 		ZoneScopedN("Record Commands");
@@ -312,7 +389,7 @@ void Renderer::render(
 		const bool gpuCulled = cullMode == CullMode::GPU || cullMode == CullMode::Validation;
 		const bool gpuDebugBoxes = gpuCulled && showBounds && pendingDebugBoxes.size() + objectCount <= MaxDebugBoxes;
 
-		VkBuffer drawBuffer = buffers[unculledDrawBufferID].buffer;
+		VkBuffer drawBuffer = hasScene ? buffers[unculledDrawBufferID].buffer : VK_NULL_HANDLE;
 
 		switch (cullMode)
 		{
@@ -438,28 +515,31 @@ void Renderer::render(
 			nullptr
 		);
 
-		// Frame constants
-		FrameConstants frameConstants;
-		GPUBuffer& vertexBuffer = buffers[vertexBufferID];
-		GPUBuffer& materialBuffer = buffers[materialBufferID];
-		frameConstants.vertexBufferAddress = vertexBuffer.deviceAddress;
-		frameConstants.materialBufferAddress = materialBuffer.deviceAddress;
-		frameConstants.renderItemsBufferAddress = buffers[objectBufferID].deviceAddress;
-		frameConstants.viewProjection = viewProjectionMatrix;
+		if (hasScene)
+		{
+			// Frame constants
+			FrameConstants frameConstants;
+			GPUBuffer& vertexBuffer = buffers[vertexBufferID];
+			GPUBuffer& materialBuffer = buffers[materialBufferID];
+			frameConstants.vertexBufferAddress = vertexBuffer.deviceAddress;
+			frameConstants.materialBufferAddress = materialBuffer.deviceAddress;
+			frameConstants.renderItemsBufferAddress = buffers[objectBufferID].deviceAddress;
+			frameConstants.viewProjection = viewProjectionMatrix;
 
-		// Written immediately to cmd buffer
-		vkCmdPushConstants(
-			frameResource.commandBuffer,
-			pipelineLayout,
-			VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-			0,
-			sizeof(FrameConstants),
-			&frameConstants
-		);
+			// Written immediately to cmd buffer
+			vkCmdPushConstants(
+				frameResource.commandBuffer,
+				pipelineLayout,
+				VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+				0,
+				sizeof(FrameConstants),
+				&frameConstants
+			);
 
-		// Bind index buffer
-		GPUBuffer& indexBuffer = buffers[indexBufferID];
-		vkCmdBindIndexBuffer(frameResource.commandBuffer, indexBuffer.buffer, 0, VK_INDEX_TYPE_UINT32);
+			// Bind index buffer
+			GPUBuffer& indexBuffer = buffers[indexBufferID];
+			vkCmdBindIndexBuffer(frameResource.commandBuffer, indexBuffer.buffer, 0, VK_INDEX_TYPE_UINT32);
+		}
 
 		// Begin dynamic rendering
 		vkCmdBeginRendering(frameResource.commandBuffer, &renderingInfo);
@@ -485,7 +565,7 @@ void Renderer::render(
 			// Bind the graphics pipeline
 			vkCmdBindPipeline(frameResource.commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
 
-			// Draw!
+			// Draw! (GPU culling implies a scene)
 			const uint32_t drawStride = sizeof(VkDrawIndexedIndirectCommand);
 
 			if (gpuCulled)
@@ -494,7 +574,7 @@ void Renderer::render(
 					frameResource.commandBuffer, drawBuffer, 0, frameResource.countBuffer.buffer, 0, objectCount, drawStride
 				);
 			}
-			else
+			else if (hasScene)
 			{
 				vkCmdDrawIndexedIndirect(frameResource.commandBuffer, drawBuffer, 0, drawCount, drawStride);
 			}

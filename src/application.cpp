@@ -1,6 +1,8 @@
 #include "application.h"
 
+#include <algorithm>
 #include <filesystem>
+#include <format>
 #include <imgui.h>
 #include <imgui_impl_sdl3.h>
 #include <imgui_impl_vulkan.h>
@@ -49,25 +51,17 @@ bool Application::initialize()
 		return false;
 	}
 
-	// Load scene
-	try
-	{
-		const std::filesystem::path path = std::filesystem::path{ASSET_DIR} / "models/gltf/sponza/scene.gltf";
+	// Find scenes (glTF folders containing a scene.gltf)
+	const std::filesystem::path sceneDir = std::filesystem::path{ASSET_DIR} / "models/gltf";
+	std::error_code errorCode;
 
-		Model model = modelLoader.loadGLTF(path);
-		renderer.loadModel(model);
-
-		// Free model image mem (give image a destructor at some point, not really safe currently)
-		for (Image& image : model.images)
-		{
-			stbi_image_free(image.data);
-		}
-	}
-	catch (const std::runtime_error& error)
+	for (const auto& entry : std::filesystem::directory_iterator(sceneDir, errorCode))
 	{
-		showError("Scene loading failed!\n\n" + std::string(error.what()));
-		return false;
+		if (std::filesystem::exists(entry.path() / "scene.gltf")) { sceneDirs.push_back(entry.path()); }
 	}
+	std::ranges::sort(sceneDirs);
+
+	std::cout << std::format("Found {} scenes.", sceneDirs.size()) << std::endl;
 
 	return true;
 }
@@ -148,6 +142,38 @@ void Application::run()
 		drawUI();
 		ImGui::Render();
 
+		// Change scene
+		if (pendingScene)
+		{
+			try
+			{
+				renderer.unloadScene();
+				loadedScene = InvalidIndex;
+
+				if (*pendingScene != InvalidIndex)
+				{
+					Model model = modelLoader.loadGLTF(sceneDirs[*pendingScene] / "scene.gltf");
+					renderer.loadModel(model);
+
+					// Free model image mem (give image a destructor at some point, not really safe currently)
+					for (Image& image : model.images)
+					{
+						stbi_image_free(image.data);
+					}
+
+					loadedScene = *pendingScene;
+				}
+			}
+			catch (const std::runtime_error& error)
+			{
+				// Fall back to an empty scene
+				renderer.unloadScene();
+				showError("Scene loading failed!\n\n" + std::string(error.what()));
+			}
+
+			pendingScene.reset();
+		}
+
 		// Update camera
 		camera.setAspect(windowWidth / static_cast<float>(windowHeight));
 
@@ -209,6 +235,39 @@ void Application::drawUI()
 
 	const ImGuiIO& imguiIO = ImGui::GetIO();
 	ImGui::Text("%.1f FPS (%.2f ms)", imguiIO.Framerate, 1000.0f / imguiIO.Framerate);
+
+	/*=======================
+		Scene
+	=======================*/
+	ImGui::SeparatorText("Scene");
+
+	// Scene selection
+	const std::string preview = sceneDirs.empty() ? "No scenes found" : sceneDirs[selectedScene].filename().string();
+
+	ImGui::SetNextItemWidth(-FLT_MIN);
+	if (ImGui::BeginCombo("##Scene", preview.c_str()))
+	{
+		for (uint32_t i = 0; i < sceneDirs.size(); ++i)
+		{
+			if (ImGui::Selectable(sceneDirs[i].filename().string().c_str(), i == selectedScene)) { selectedScene = i; }
+			if (i == selectedScene) { ImGui::SetItemDefaultFocus(); }
+		}
+		ImGui::EndCombo();
+	}
+
+	// Load and unload buttons
+	ImGui::BeginDisabled(sceneDirs.empty());
+	if (ImGui::Button("Load")) { pendingScene = selectedScene; }
+	ImGui::EndDisabled();
+
+	ImGui::SameLine();
+	ImGui::BeginDisabled(loadedScene == InvalidIndex);
+	if (ImGui::Button("Unload")) { pendingScene = InvalidIndex; }
+	ImGui::EndDisabled();
+
+	// Loaded scene
+	ImGui::SameLine();
+	ImGui::Text("Loaded: %s", loadedScene == InvalidIndex ? "none" : sceneDirs[loadedScene].filename().string().c_str());
 
 	/*=======================
 		Culling

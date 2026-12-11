@@ -5,7 +5,10 @@
 #include "renderer.h"
 
 #include <SDL3/SDL.h>
+#include <filesystem>
 #include <glm/glm.hpp>
+#include <optional>
+#include <vector>
 
 class Application
 {
@@ -39,6 +42,10 @@ class Application
 	bool showBounds = false;
 
 	ModelLoader modelLoader;
+	std::vector<std::filesystem::path> sceneDirs;
+	uint32_t selectedScene = 0;
+	uint32_t loadedScene = InvalidIndex;
+	std::optional<uint32_t> pendingScene;
 
 	bool running = false;
 };

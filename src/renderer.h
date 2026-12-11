@@ -137,6 +137,7 @@ class Renderer
   public:
 	void initialize(SDL_Window* window);
 	void loadModel(const Model& model);
+	void unloadScene();
 	void render(
 		const glm::mat4& viewProjectionMatrix, const glm::mat4& cullViewProjectionMatrix, CullMode cullMode, bool showBounds
 	);
