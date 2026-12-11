@@ -151,7 +151,8 @@ void Application::run()
 				renderer.unloadScene();
 				loadedScene = InvalidIndex;
 
-				if (*pendingScene != InvalidIndex)
+				if (*pendingScene == DemoScene) { renderer.loadModel(generateDemoScene(demoSettings)); }
+				else if (*pendingScene != InvalidIndex)
 				{
 					Model model = modelLoader.loadGLTF(sceneDirs[*pendingScene] / "scene.gltf");
 					renderer.loadModel(model);
@@ -161,7 +162,10 @@ void Application::run()
 					{
 						stbi_image_free(image.data);
 					}
+				}
 
+				if (*pendingScene != InvalidIndex)
+				{
 					loadedScene = *pendingScene;
 
 					// Frame the scene (orbit)
@@ -250,32 +254,68 @@ void Application::drawUI()
 	ImGui::SeparatorText("Scene");
 
 	// Scene selection
-	const std::string preview = sceneDirs.empty() ? "No scenes found" : sceneDirs[selectedScene].filename().string();
-
 	ImGui::SetNextItemWidth(-FLT_MIN);
-	if (ImGui::BeginCombo("##Scene", preview.c_str()))
+	if (ImGui::BeginCombo("##Scene", sceneName(selectedScene).c_str()))
 	{
+		if (ImGui::Selectable("demo", selectedScene == DemoScene)) { selectedScene = DemoScene; }
+		if (selectedScene == DemoScene) { ImGui::SetItemDefaultFocus(); }
+
 		for (uint32_t i = 0; i < sceneDirs.size(); ++i)
 		{
-			if (ImGui::Selectable(sceneDirs[i].filename().string().c_str(), i == selectedScene)) { selectedScene = i; }
+			if (ImGui::Selectable(sceneName(i).c_str(), i == selectedScene)) { selectedScene = i; }
 			if (i == selectedScene) { ImGui::SetItemDefaultFocus(); }
 		}
 		ImGui::EndCombo();
 	}
 
 	// Load and unload buttons
-	ImGui::BeginDisabled(sceneDirs.empty());
 	if (ImGui::Button("Load")) { pendingScene = selectedScene; }
-	ImGui::EndDisabled();
 
 	ImGui::SameLine();
 	ImGui::BeginDisabled(loadedScene == InvalidIndex);
 	if (ImGui::Button("Unload")) { pendingScene = InvalidIndex; }
 	ImGui::EndDisabled();
 
-	// Loaded scene
 	ImGui::SameLine();
-	ImGui::Text("Loaded: %s", loadedScene == InvalidIndex ? "none" : sceneDirs[loadedScene].filename().string().c_str());
+	ImGui::Text("Loaded: %s", sceneName(loadedScene).c_str());
+
+	/*=======================
+		Demo Scene
+	=======================*/
+	if (loadedScene == DemoScene)
+	{
+		ImGui::SeparatorText("Demo Scene");
+
+		ImGui::InputScalar("Seed", ImGuiDataType_U32, &demoSettings.seed);
+		ImGui::SliderScalar(
+			"Objects",
+			ImGuiDataType_U32,
+			&demoSettings.objectCount,
+			&MinDemoObjects,
+			&MaxDemoObjects,
+			"%u",
+			ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp
+		);
+		ImGui::SliderScalar(
+			"Occluders",
+			ImGuiDataType_U32,
+			&demoSettings.occluderCount,
+			&MinDemoOccluders,
+			&MaxDemoOccluders,
+			"%u",
+			ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp
+		);
+		ImGui::SliderFloat(
+			"Radius",
+			&demoSettings.worldRadius,
+			MinDemoRadius,
+			MaxDemoRadius,
+			"%.0f m",
+			ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp
+		);
+
+		if (ImGui::Button("Regenerate")) { pendingScene = DemoScene; }
+	}
 
 	/*=======================
 		Culling
@@ -370,6 +410,13 @@ void Application::drawUI()
 	}
 
 	ImGui::End();
+}
+
+std::string Application::sceneName(uint32_t scene) const
+{
+	if (scene == InvalidIndex) { return "none"; }
+	if (scene == DemoScene) { return "demo"; }
+	return sceneDirs[scene].filename().string();
 }
 
 // SDL error message box

@@ -75,6 +75,8 @@ add_executable(vulkanapp
 	src/controllers.cpp
 	src/culling.h
 	src/culling.cpp
+	src/demo.h
+	src/demo.cpp
 )
 
 target_compile_features(vulkanapp PRIVATE cxx_std_23)
