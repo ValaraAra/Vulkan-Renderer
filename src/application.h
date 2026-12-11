@@ -36,7 +36,7 @@ class Application
 
 	// Demo object count range
 	static constexpr uint32_t MinDemoObjects = 1000;
-	static constexpr uint32_t MaxDemoObjects = 1000000;
+	static constexpr uint32_t MaxDemoObjects = 250000;
 
 	// Demo occluder count range
 	static constexpr uint32_t MinDemoOccluders = 0;

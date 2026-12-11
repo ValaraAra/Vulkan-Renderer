@@ -266,6 +266,13 @@ void Renderer::unloadScene()
 			frameResource.countBuffer = {};
 			frameResource.countPointer = nullptr;
 		}
+		if (frameResource.visibilityBuffer.buffer)
+		{
+			vmaUnmapMemory(vmaAllocator, frameResource.visibilityBuffer.allocation);
+			vmaDestroyBuffer(vmaAllocator, frameResource.visibilityBuffer.buffer, frameResource.visibilityBuffer.allocation);
+			frameResource.visibilityBuffer = {};
+			frameResource.visibilityPointer = nullptr;
+		}
 
 		frameResource.stats = {};
 	}
@@ -449,6 +456,9 @@ void Renderer::render(
 	const uint32_t objectCount = static_cast<uint32_t>(staticObjects.size());
 	uint32_t drawCount = objectCount;
 
+	// Frustum planes
+	const FrustumPlanes planes = extractFrustumPlanes(cullViewProjectionMatrix);
+
 	// Empty scene skips culling and the scene draw
 	const bool hasScene = objectCount > 0;
 	if (!hasScene) { cullMode = CullMode::None; }
@@ -470,7 +480,6 @@ void Renderer::render(
 		);
 
 		// Handle culling
-		const FrustumPlanes planes = extractFrustumPlanes(cullViewProjectionMatrix);
 		const bool gpuCulled = cullMode == CullMode::GPU || cullMode == CullMode::Validation;
 		const bool gpuDebugBoxes = gpuCulled && showBounds && pendingDebugBoxes.size() + objectCount <= MaxDebugBoxes;
 
@@ -485,12 +494,12 @@ void Renderer::render(
 				break;
 			case CullMode::GPU:
 				drawBuffer = frameResource.gpuDrawBuffer.buffer;
-				cullGPU(frameResource, planes, gpuDebugBoxes);
+				cullGPU(frameResource, planes, gpuDebugBoxes, false);
 				break;
 			case CullMode::Validation:
 				drawBuffer = frameResource.gpuDrawBuffer.buffer;
-				drawCount = cullCPU(frameResource, planes); // compared with the GPU count after submit
-				cullGPU(frameResource, planes, gpuDebugBoxes);
+				drawCount = cullCPU(frameResource, planes);
+				cullGPU(frameResource, planes, gpuDebugBoxes, true);
 				break;
 		}
 
@@ -863,6 +872,20 @@ void Renderer::render(
 		vkWaitSemaphores(device, &waitInfo, UINT64_MAX);
 
 		lastValidation = {.cpuCount = drawCount, .gpuCount = *frameResource.countPointer};
+
+		// Compare per object
+		{
+			ZoneScopedN("Validation Compare");
+
+			for (uint32_t i = 0; i < objectBounds.size(); ++i)
+			{
+				const bool cpuVisible = isAABBVisible(planes, objectBounds[i]);
+				const bool gpuVisible = frameResource.visibilityPointer[i] != 0;
+
+				if (cpuVisible && !gpuVisible) { ++lastValidation.gpuMissedCount; }
+				if (gpuVisible && !cpuVisible) { ++lastValidation.gpuExtraCount; }
+			}
+		}
 	}
 }
 
@@ -950,6 +973,11 @@ void Renderer::shutdown()
 		{
 			vmaUnmapMemory(vmaAllocator, frameResource.countBuffer.allocation);
 			vmaDestroyBuffer(vmaAllocator, frameResource.countBuffer.buffer, frameResource.countBuffer.allocation);
+		}
+		if (frameResource.visibilityBuffer.buffer)
+		{
+			vmaUnmapMemory(vmaAllocator, frameResource.visibilityBuffer.allocation);
+			vmaDestroyBuffer(vmaAllocator, frameResource.visibilityBuffer.buffer, frameResource.visibilityBuffer.allocation);
 		}
 		if (frameResource.debugBuffer.buffer)
 		{
@@ -2029,7 +2057,8 @@ GPUBuffer Renderer::createBuffer(
 	size_t byteSize,
 	bool mappable,
 	VmaMemoryUsage memoryUsage,
-	VkMemoryPropertyFlags memoryProperties
+	VkMemoryPropertyFlags memoryProperties,
+	VmaAllocationCreateFlags hostAccess
 )
 {
 	ZoneScopedN("Create GPUBuffer");
@@ -2044,7 +2073,7 @@ GPUBuffer Renderer::createBuffer(
 		.sharingMode = VK_SHARING_MODE_EXCLUSIVE,
 	};
 	VmaAllocationCreateInfo allocationInfo{
-		.flags = mappable ? VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT : 0u,
+		.flags = mappable ? hostAccess : 0u,
 		.usage = memoryUsage,
 		.requiredFlags = memoryProperties,
 	};
@@ -2556,6 +2585,22 @@ void Renderer::buildStaticObjects()
 		}
 		frameResource.countPointer = reinterpret_cast<uint32_t*>(countBufferPointer);
 		*frameResource.countPointer = 0;
+
+		// Validation readback
+		frameResource.visibilityBuffer = createBuffer(
+			VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+			staticObjects.size() * sizeof(uint32_t),
+			true,
+			VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
+			VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
+			VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT
+		);
+		void* visibilityBufferPointer = nullptr;
+		if (vmaMapMemory(vmaAllocator, frameResource.visibilityBuffer.allocation, &visibilityBufferPointer) != VK_SUCCESS)
+		{
+			throw RenderError("Failed to map visibility buffer.");
+		}
+		frameResource.visibilityPointer = reinterpret_cast<uint32_t*>(visibilityBufferPointer);
 	}
 }
 
@@ -2621,7 +2666,9 @@ VkPipeline Renderer::createCullPipeline()
 	return computePipeline;
 }
 
-void Renderer::cullGPU(FrameResources& frameResource, const FrustumPlanes& planes, bool writeDebugBoxes)
+void Renderer::cullGPU(
+	FrameResources& frameResource, const FrustumPlanes& planes, bool writeDebugBoxes, bool writeVisibility
+)
 {
 	VkCommandBuffer commandBuffer = frameResource.commandBuffer;
 	const GPUBuffer& countBuffer = frameResource.countBuffer;
@@ -2656,6 +2703,7 @@ void Renderer::cullGPU(FrameResources& frameResource, const FrustumPlanes& plane
 		.commandsAddress = frameResource.gpuDrawBuffer.deviceAddress,
 		.countAddress = countBuffer.deviceAddress,
 		.debugAddress = writeDebugBoxes ? frameResource.debugBuffer.deviceAddress : 0,
+		.visibilityAddress = writeVisibility ? frameResource.visibilityBuffer.deviceAddress : 0,
 		.objectCount = objectCount,
 		.debugFirstBox = static_cast<uint32_t>(pendingDebugBoxes.size()),
 	};

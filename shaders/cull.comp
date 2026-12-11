@@ -77,6 +77,11 @@ layout(buffer_reference, scalar) buffer DebugBufferPtr
 	DebugBox boxes[];
 };
 
+layout(buffer_reference, scalar) writeonly buffer VisibilityPtr
+{
+	uint visibility[];
+};
+
 layout(push_constant, scalar) uniform CullConstants
 {
 	vec4 planes[6];
@@ -86,6 +91,7 @@ layout(push_constant, scalar) uniform CullConstants
 	uint64_t commandsAddress;
 	uint64_t countAddress;
 	uint64_t debugAddress;
+	uint64_t visibilityAddress;
 	uint objectCount;
 	uint debugFirstBox;
 } cullConstants;
@@ -124,6 +130,12 @@ void main()
 		uint color = packUnorm4x8(visible ? VisibleColor : CulledColor);
 
 		DebugBufferPtr(cullConstants.debugAddress).boxes[cullConstants.debugFirstBox + id] = DebugBox(aabb.center, color, aabb.extent, 0);
+	}
+
+	// Per object visibility (for validation)
+	if (cullConstants.visibilityAddress != 0)
+	{
+		VisibilityPtr(cullConstants.visibilityAddress).visibility[id] = visible ? 1 : 0;
 	}
 
 	if (!visible) { return; }

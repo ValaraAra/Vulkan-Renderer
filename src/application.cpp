@@ -371,11 +371,22 @@ void Application::drawUI()
 	// Validation result
 	if (cullMode == CullMode::Validation)
 	{
+		ImVec4 green = ImVec4(0.0f, 1.0f, 0.0f, 1.0f);
+		ImVec4 red = ImVec4(1.0f, 0.0f, 0.0f, 1.0f);
+
 		const ValidationResult& result = renderer.getValidationResult();
+
+		// Overall
 		const bool match = result.cpuCount == result.gpuCount;
-		const ImVec4 color = match ? ImVec4(0.0f, 1.0f, 0.0f, 1.0f) : ImVec4(1.0f, 0.0f, 0.0f, 1.0f);
+		const ImVec4 color = match ? green : red;
 
 		ImGui::TextColored(color, "CPU %u, GPU %u, %s", result.cpuCount, result.gpuCount, match ? "match" : "mismatch!");
+
+		// Per object
+		const bool objectsMatch = result.gpuMissedCount == 0 && result.gpuExtraCount == 0;
+		const ImVec4 objectsColor = objectsMatch ? green : red;
+
+		ImGui::TextColored(objectsColor, "GPU missed %u, extra %u", result.gpuMissedCount, result.gpuExtraCount);
 	}
 
 	/*=======================

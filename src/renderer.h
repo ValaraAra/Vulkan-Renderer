@@ -36,6 +36,9 @@ struct ValidationResult
 {
 	uint32_t cpuCount = 0;
 	uint32_t gpuCount = 0;
+
+	uint32_t gpuMissedCount = 0;
+	uint32_t gpuExtraCount = 0;
 };
 
 // Same order as PipelineStatisticFlags bits
@@ -120,6 +123,8 @@ struct FrameResources
 	GPUBuffer gpuDrawBuffer;
 	GPUBuffer countBuffer;
 	uint32_t* countPointer = nullptr;
+	GPUBuffer visibilityBuffer;
+	uint32_t* visibilityPointer = nullptr;
 	GPUBuffer debugBuffer;
 	VkDrawIndirectCommand* debugCommand = nullptr;
 	DebugBox* debugBoxes = nullptr;
@@ -148,6 +153,7 @@ struct CullConstants
 	uint64_t commandsAddress = 0;
 	uint64_t countAddress = 0;
 	uint64_t debugAddress = 0;
+	uint64_t visibilityAddress = 0;
 	uint32_t objectCount = 0;
 	uint32_t debugFirstBox = 0;
 };
@@ -226,7 +232,8 @@ class Renderer
 		size_t byteSize,
 		bool mappable,
 		VmaMemoryUsage memoryUsage,
-		VkMemoryPropertyFlags memoryProperties = 0
+		VkMemoryPropertyFlags memoryProperties = 0,
+		VmaAllocationCreateFlags hostAccess = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT
 	);
 	GPUBuffer createStaticBuffer(VkBufferUsageFlags usage, const void* data, size_t byteSize);
 	void mapCopyBufferData(const GPUBuffer& buffer, size_t bufferOffset, const void* data, size_t byteSize);
@@ -249,7 +256,7 @@ class Renderer
 	uint32_t cullCPU(FrameResources& frameResource, const FrustumPlanes& planes);
 
 	VkPipeline createCullPipeline();
-	void cullGPU(FrameResources& frameResource, const FrustumPlanes& planes, bool writeDebugBoxes);
+	void cullGPU(FrameResources& frameResource, const FrustumPlanes& planes, bool writeDebugBoxes, bool writeVisibility);
 
 	void createDebugBuffer(FrameResources& frameResource);
 	VkPipeline createDebugPipeline();
