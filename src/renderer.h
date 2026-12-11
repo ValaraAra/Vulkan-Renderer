@@ -226,7 +226,7 @@ class Renderer
 	constexpr static uint32_t MaxFramesInFlight{2};
 	constexpr static size_t MaxTextures{1024};
 	constexpr static size_t InitialDrawBufferSize{1024};
-	constexpr static uint32_t MaxDebugBoxes{65536};
+	constexpr static uint32_t MaxDebugBoxes{262144};
 	constexpr static VkFormat SwapchainFormat{VK_FORMAT_B8G8R8A8_SRGB};
 	constexpr static VkFormat DepthFormat{VK_FORMAT_D32_SFLOAT};
 
