@@ -46,6 +46,7 @@ void main()
 		vec4 world = debugConstants.frustumTransform * vec4(cube, 1.0);
 
 		gl_Position = debugConstants.viewProjection * vec4(world.xyz / world.w, 1.0);
+		gl_Position.z = min(gl_Position.z, gl_Position.w); // Clamp depth to the far plane to prevent clipping
 		outColor = unpackUnorm4x8(debugConstants.frustumColor);
 
 		return;
