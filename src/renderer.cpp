@@ -19,6 +19,7 @@
 
 #define VOLK_IMPLEMENTATION
 #include <Volk/volk.h>
+#include <tracy/TracyVulkan.hpp>
 
 #define VMA_IMPLEMENTATION
 #include <vma/vk_mem_alloc.h>
@@ -265,6 +266,8 @@ void Renderer::unloadScene()
 			frameResource.countBuffer = {};
 			frameResource.countPointer = nullptr;
 		}
+
+		frameResource.stats = {};
 	}
 
 	// Images and samplers
@@ -298,7 +301,7 @@ void Renderer::unloadScene()
 	lastRootNodeID = InvalidIndex;
 
 	// Debug stats
-	lastDrawCount = 0;
+	lastStats = {};
 	lastValidation = {};
 }
 
@@ -337,8 +340,82 @@ void Renderer::render(
 		vkWaitSemaphores(device, &waitInfo, UINT64_MAX);
 	}
 
-	// Reset the command pool for this frame resource
 	FrameResources& frameResource = frameResources[frameResourceIndex];
+
+	// Read back stats (GPU work for this frame resource is done)
+	{
+		ZoneScopedN("Read Frame Stats");
+
+		FrameStats& stats = frameResource.stats;
+		std::array<uint64_t, TimestampCount> timestamps{};
+
+		VkResult result = vkGetQueryPoolResults(
+			device,
+			frameResource.timestampPool,
+			0,
+			TimestampCount,
+			sizeof(timestamps),
+			timestamps.data(),
+			sizeof(uint64_t),
+			VK_QUERY_RESULT_64_BIT
+		);
+
+		if (result == VK_SUCCESS)
+		{
+			const auto toMs = [&](uint32_t from, uint32_t to) {
+				return (timestamps[to] - timestamps[from]) * timestampPeriod * 1e-6f;
+			};
+
+			stats.cullMs = toMs(0, 1);
+			stats.sceneMs = toMs(1, 2);
+			stats.overlayMs = toMs(2, 3);
+			stats.totalMs = toMs(0, 3);
+		}
+
+		// Cull query only runs when GPU culling
+		const bool gpuCulled = stats.cullMode == CullMode::GPU || stats.cullMode == CullMode::Validation;
+		const size_t statisticsSize = sizeof(PipelineStatistics);
+
+		if (gpuCulled)
+		{
+			vkGetQueryPoolResults(
+				device,
+				frameResource.statisticsPool,
+				0,
+				1,
+				statisticsSize,
+				&stats.cullStatistics,
+				statisticsSize,
+				VK_QUERY_RESULT_64_BIT
+			);
+		}
+
+		vkGetQueryPoolResults(
+			device,
+			frameResource.statisticsPool,
+			1,
+			1,
+			statisticsSize,
+			&stats.sceneStatistics,
+			statisticsSize,
+			VK_QUERY_RESULT_64_BIT
+		);
+
+		// GPU drawn count
+		if (gpuCulled && frameResource.countPointer) { stats.drawnCount = *frameResource.countPointer; }
+
+		vkResetQueryPool(device, frameResource.timestampPool, 0, TimestampCount);
+		vkResetQueryPool(device, frameResource.statisticsPool, 0, StatisticsCount);
+
+		lastStats = stats;
+
+		TracyPlot("Drawn", static_cast<int64_t>(stats.drawnCount));
+		TracyPlot("GPU Cull ms", stats.cullMs);
+		TracyPlot("GPU Scene ms", stats.sceneMs);
+		TracyPlot("Fragment Invocations", static_cast<int64_t>(stats.sceneStatistics.fragmentInvocations));
+	}
+
+	// Reset the command pool for this frame resource
 	vkResetCommandPool(device, frameResource.commandPool, 0);
 
 	// Acquire next swapchain image
@@ -386,6 +463,12 @@ void Renderer::render(
 		};
 		vkBeginCommandBuffer(frameResource.commandBuffer, &commandBufferBeginInfo);
 
+		// Collect Tracy GPU zones
+		TracyVkCollect(tracyContext, frameResource.commandBuffer);
+		vkCmdWriteTimestamp2(
+			frameResource.commandBuffer, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, frameResource.timestampPool, 0
+		);
+
 		// Handle culling
 		const FrustumPlanes planes = extractFrustumPlanes(cullViewProjectionMatrix);
 		const bool gpuCulled = cullMode == CullMode::GPU || cullMode == CullMode::Validation;
@@ -402,7 +485,6 @@ void Renderer::render(
 				break;
 			case CullMode::GPU:
 				drawBuffer = frameResource.gpuDrawBuffer.buffer;
-				drawCount = *frameResource.countPointer; // a frame or two behind
 				cullGPU(frameResource, planes, gpuDebugBoxes);
 				break;
 			case CullMode::Validation:
@@ -412,7 +494,17 @@ void Renderer::render(
 				break;
 		}
 
-		lastDrawCount = drawCount;
+		// GPU drawn count is read back later
+		frameResource.stats = {
+			.cullMode = cullMode,
+			.objectCount = objectCount,
+			.submittedCount = gpuCulled ? objectCount : drawCount,
+			.drawnCount = gpuCulled ? 0 : drawCount,
+			.pixelCount = swapchainWidth * swapchainHeight,
+		};
+		vkCmdWriteTimestamp2(
+			frameResource.commandBuffer, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, frameResource.timestampPool, 1
+		);
 
 		// Create AABB debug boxes for culling
 		if (showBounds && !gpuCulled)
@@ -568,65 +660,91 @@ void Renderer::render(
 			vkCmdBindPipeline(frameResource.commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
 
 			// Draw! (GPU culling implies a scene)
-			const uint32_t drawStride = sizeof(VkDrawIndexedIndirectCommand);
-
-			if (gpuCulled)
 			{
-				vkCmdDrawIndexedIndirectCount(
-					frameResource.commandBuffer, drawBuffer, 0, frameResource.countBuffer.buffer, 0, objectCount, drawStride
-				);
-			}
-			else if (hasScene)
-			{
-				vkCmdDrawIndexedIndirect(frameResource.commandBuffer, drawBuffer, 0, drawCount, drawStride);
-			}
+				TracyVkZone(tracyContext, frameResource.commandBuffer, "Scene");
+				vkCmdBeginQuery(frameResource.commandBuffer, frameResource.statisticsPool, 1, 0);
 
-			// Debug boxes
-			const DebugConstants debugConstants{
-				.viewProjection = viewProjectionMatrix,
-				.boxesAddress = frameResource.debugBuffer.deviceAddress + sizeof(VkDrawIndirectCommand),
-				.maxBoxes = MaxDebugBoxes,
-			};
+				const uint32_t drawStride = sizeof(VkDrawIndexedIndirectCommand);
 
-			vkCmdBindPipeline(frameResource.commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, debugPipeline);
-			vkCmdPushConstants(
-				frameResource.commandBuffer,
-				debugPipelineLayout,
-				VK_SHADER_STAGE_VERTEX_BIT,
-				0,
-				sizeof(DebugConstants),
-				&debugConstants
-			);
-			vkCmdDrawIndirect(
-				frameResource.commandBuffer, frameResource.debugBuffer.buffer, 0, 1, sizeof(VkDrawIndirectCommand)
+				if (gpuCulled)
+				{
+					vkCmdDrawIndexedIndirectCount(
+						frameResource.commandBuffer,
+						drawBuffer,
+						0,
+						frameResource.countBuffer.buffer,
+						0,
+						objectCount,
+						drawStride
+					);
+				}
+				else if (hasScene)
+				{
+					vkCmdDrawIndexedIndirect(frameResource.commandBuffer, drawBuffer, 0, drawCount, drawStride);
+				}
+
+				vkCmdEndQuery(frameResource.commandBuffer, frameResource.statisticsPool, 1);
+			}
+			vkCmdWriteTimestamp2(
+				frameResource.commandBuffer, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, frameResource.timestampPool, 2
 			);
 
-			// Frozen frustum
-			if (pendingFrustum)
 			{
-				const DebugConstants frustumConstants{
+				TracyVkZone(tracyContext, frameResource.commandBuffer, "Debug");
+
+				// Debug boxes
+				const DebugConstants debugConstants{
 					.viewProjection = viewProjectionMatrix,
-					.frustumTransform = pendingFrustum->transform,
-					.frustumColor = pendingFrustum->color,
+					.boxesAddress = frameResource.debugBuffer.deviceAddress + sizeof(VkDrawIndirectCommand),
+					.maxBoxes = MaxDebugBoxes,
 				};
 
+				vkCmdBindPipeline(frameResource.commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, debugPipeline);
 				vkCmdPushConstants(
 					frameResource.commandBuffer,
 					debugPipelineLayout,
 					VK_SHADER_STAGE_VERTEX_BIT,
 					0,
 					sizeof(DebugConstants),
-					&frustumConstants
+					&debugConstants
 				);
-				vkCmdDraw(frameResource.commandBuffer, 24, 1, 0, 0);
+				vkCmdDrawIndirect(
+					frameResource.commandBuffer, frameResource.debugBuffer.buffer, 0, 1, sizeof(VkDrawIndirectCommand)
+				);
 
-				pendingFrustum.reset();
+				// Frozen frustum
+				if (pendingFrustum)
+				{
+					const DebugConstants frustumConstants{
+						.viewProjection = viewProjectionMatrix,
+						.frustumTransform = pendingFrustum->transform,
+						.frustumColor = pendingFrustum->color,
+					};
+
+					vkCmdPushConstants(
+						frameResource.commandBuffer,
+						debugPipelineLayout,
+						VK_SHADER_STAGE_VERTEX_BIT,
+						0,
+						sizeof(DebugConstants),
+						&frustumConstants
+					);
+					vkCmdDraw(frameResource.commandBuffer, 24, 1, 0, 0);
+
+					pendingFrustum.reset();
+				}
 			}
 
-			ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), frameResource.commandBuffer);
+			{
+				TracyVkZone(tracyContext, frameResource.commandBuffer, "ImGui");
+				ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), frameResource.commandBuffer);
+			}
 		}
 		// End dynamic rendering
 		vkCmdEndRendering(frameResource.commandBuffer);
+		vkCmdWriteTimestamp2(
+			frameResource.commandBuffer, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, frameResource.timestampPool, 3
+		);
 
 		// Transition the color attachment to presentation layout
 		VkImageMemoryBarrier2 presentationBarrier{
@@ -753,6 +871,9 @@ void Renderer::shutdown()
 	// Flush GPU first (if device exists)
 	if (device) { vkDeviceWaitIdle(device); }
 
+	// Cleanup tracy (if context exists)
+	if (tracyContext) { TracyVkDestroy(tracyContext); }
+
 	// Cleanup imgui
 	if (ImGui::GetCurrentContext() && ImGui::GetIO().BackendRendererUserData) { ImGui_ImplVulkan_Shutdown(); }
 
@@ -835,6 +956,10 @@ void Renderer::shutdown()
 			vmaUnmapMemory(vmaAllocator, frameResource.debugBuffer.allocation);
 			vmaDestroyBuffer(vmaAllocator, frameResource.debugBuffer.buffer, frameResource.debugBuffer.allocation);
 		}
+
+		// Destroy query pools
+		if (frameResource.timestampPool) { vkDestroyQueryPool(device, frameResource.timestampPool, nullptr); }
+		if (frameResource.statisticsPool) { vkDestroyQueryPool(device, frameResource.statisticsPool, nullptr); }
 	}
 
 	// Pipeline
@@ -1048,6 +1173,7 @@ VkPhysicalDevice Renderer::selectPhysicalDevice()
 
 	// Store limits
 	maxDrawIndirectCount = props.limits.maxDrawIndirectCount;
+	timestampPeriod = props.limits.timestampPeriod;
 
 	// Ensure the requested swapchain format is supported
 	uint32_t formatCount = 0;
@@ -1079,7 +1205,8 @@ void Renderer::selectGraphicsQueue()
 		vkGetPhysicalDeviceSurfaceSupportKHR(physicalDevice, i, surface, &presentSupport);
 
 		const VkQueueFamilyProperties2& queueFamily = queueFamilies[i];
-		if (presentSupport == VK_TRUE && queueFamily.queueFamilyProperties.queueFlags & VK_QUEUE_GRAPHICS_BIT)
+		if (presentSupport == VK_TRUE && queueFamily.queueFamilyProperties.queueFlags & VK_QUEUE_GRAPHICS_BIT
+			&& queueFamily.queueFamilyProperties.timestampValidBits > 0)
 		{
 			graphicsQueueFamilyIndex = i;
 			return;
@@ -1116,7 +1243,8 @@ void Renderer::createDevice()
 		|| !supportedFeatures12.descriptorBindingPartiallyBound || !supportedFeatures12.runtimeDescriptorArray
 		|| !supportedFeatures12.shaderSampledImageArrayNonUniformIndexing || !supportedFeatures.features.shaderInt64
 		|| !supportedFeatures.features.multiDrawIndirect || !supportedFeatures.features.drawIndirectFirstInstance
-		|| !supportedFeatures12.drawIndirectCount)
+		|| !supportedFeatures12.drawIndirectCount || !supportedFeatures12.hostQueryReset
+		|| !supportedFeatures.features.pipelineStatisticsQuery)
 	{
 		throw RenderError("Physical device does not support required features.");
 	}
@@ -1142,6 +1270,7 @@ void Renderer::createDevice()
 		.descriptorBindingPartiallyBound = VK_TRUE,
 		.runtimeDescriptorArray = VK_TRUE,
 		.scalarBlockLayout = VK_TRUE,
+		.hostQueryReset = VK_TRUE,
 		.timelineSemaphore = VK_TRUE,
 		.bufferDeviceAddress = VK_TRUE,
 	};
@@ -1151,6 +1280,7 @@ void Renderer::createDevice()
 		.features{
 			.multiDrawIndirect = VK_TRUE,
 			.drawIndirectFirstInstance = VK_TRUE,
+			.pipelineStatisticsQuery = VK_TRUE,
 			.shaderInt64 = VK_TRUE,
 		}
 	};
@@ -1649,7 +1779,7 @@ void Renderer::createCommandBuffers()
 	// Transient command pool
 	VkCommandPoolCreateInfo transientPoolInfo{
 		.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
-		.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT,
+		.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT | VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
 		.queueFamilyIndex = graphicsQueueFamilyIndex,
 	};
 	if (vkCreateCommandPool(device, &transientPoolInfo, nullptr, &transientCommandPool) != VK_SUCCESS)
@@ -1681,7 +1811,46 @@ void Renderer::createCommandBuffers()
 		{
 			throw RenderError("Failed to allocate per-frame command buffer.");
 		}
+
+		// Create per-frame query pools
+		VkQueryPoolCreateInfo timestampPoolInfo{
+			.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
+			.queryType = VK_QUERY_TYPE_TIMESTAMP,
+			.queryCount = TimestampCount,
+		};
+		VkQueryPoolCreateInfo statisticsPoolInfo{
+			.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
+			.queryType = VK_QUERY_TYPE_PIPELINE_STATISTICS,
+			.queryCount = StatisticsCount,
+			.pipelineStatistics = PipelineStatisticFlags,
+		};
+		if (vkCreateQueryPool(device, &timestampPoolInfo, nullptr, &frameResource.timestampPool) != VK_SUCCESS
+			|| vkCreateQueryPool(device, &statisticsPoolInfo, nullptr, &frameResource.statisticsPool) != VK_SUCCESS)
+		{
+			throw RenderError("Failed to create per-frame query pools.");
+		}
+
+		// Reset before first use
+		vkResetQueryPool(device, frameResource.timestampPool, 0, TimestampCount);
+		vkResetQueryPool(device, frameResource.statisticsPool, 0, StatisticsCount);
 	}
+
+	// Tracy GPU context
+	VkCommandBufferAllocateInfo tracyCommandBufferInfo{
+		.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+		.commandPool = transientCommandPool,
+		.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+		.commandBufferCount = 1,
+	};
+	VkCommandBuffer tracyCommandBuffer = VK_NULL_HANDLE;
+	if (vkAllocateCommandBuffers(device, &tracyCommandBufferInfo, &tracyCommandBuffer) != VK_SUCCESS)
+	{
+		throw RenderError("Failed to allocate Tracy command buffer.");
+	}
+
+	tracyContext = TracyVkContext(physicalDevice, device, graphicsQueue, tracyCommandBuffer);
+	TracyVkContextName(tracyContext, "Graphics", 8);
+	vkFreeCommandBuffers(device, transientCommandPool, 1, &tracyCommandBuffer);
 }
 
 VkCommandBuffer Renderer::startTransientCommandBuffer()
@@ -2457,6 +2626,8 @@ void Renderer::cullGPU(FrameResources& frameResource, const FrustumPlanes& plane
 	VkCommandBuffer commandBuffer = frameResource.commandBuffer;
 	const GPUBuffer& countBuffer = frameResource.countBuffer;
 
+	TracyVkZone(tracyContext, commandBuffer, "Cull");
+
 	// Reset visible count
 	vkCmdFillBuffer(commandBuffer, countBuffer.buffer, 0, sizeof(uint32_t), 0);
 
@@ -2493,7 +2664,9 @@ void Renderer::cullGPU(FrameResources& frameResource, const FrustumPlanes& plane
 	vkCmdPushConstants(
 		commandBuffer, cullPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(CullConstants), &cullConstants
 	);
+	vkCmdBeginQuery(commandBuffer, frameResource.statisticsPool, 0, 0);
 	vkCmdDispatch(commandBuffer, (objectCount + 63) / 64, 1, 1);
+	vkCmdEndQuery(commandBuffer, frameResource.statisticsPool, 0);
 
 	// Culling must finish before drawing and reading the count buffer
 	VkMemoryBarrier2 cullBarrier{

@@ -245,8 +245,15 @@ void Application::drawUI()
 	=======================*/
 	ImGui::SeparatorText("Performance");
 
+	// CPU timings
 	const ImGuiIO& imguiIO = ImGui::GetIO();
 	ImGui::Text("%.1f FPS (%.2f ms)", imguiIO.Framerate, 1000.0f / imguiIO.Framerate);
+
+	// GPU timings
+	const FrameStats& stats = renderer.getFrameStats();
+	ImGui::Text(
+		"GPU %.2f ms (cull %.3f, scene %.2f, overlay %.2f)", stats.totalMs, stats.cullMs, stats.sceneMs, stats.overlayMs
+	);
 
 	/*=======================
 		Scene
@@ -342,10 +349,24 @@ void Application::drawUI()
 	// Draw counts
 	ImGui::Spacing();
 
-	const uint32_t objectCount = renderer.getObjectCount();
-	const float drawnPercent = objectCount > 0 ? 100.0f * renderer.getDrawCount() / objectCount : 0.0f;
+	const float drawnPercent = stats.objectCount > 0 ? 100.0f * stats.drawnCount / stats.objectCount : 0.0f;
+	ImGui::Text(
+		"Objects %u, submitted %u, drawn %u, %.0f%%", stats.objectCount, stats.submittedCount, stats.drawnCount, drawnPercent
+	);
 
-	ImGui::Text("Objects %u, drawn %u, %.0f%%", renderer.getObjectCount(), renderer.getDrawCount(), drawnPercent);
+	// Pipeline statistics (millions)
+	const PipelineStatistics& scene = stats.sceneStatistics;
+	ImGui::Text("Triangles %.2fM in, %.2fM after clip", scene.inputPrimitives / 1e6, scene.clippingPrimitives / 1e6);
+	ImGui::Text(
+		"VS %.2fM, FS %.2fM, CS %.2fM",
+		scene.vertexInvocations / 1e6,
+		scene.fragmentInvocations / 1e6,
+		stats.cullStatistics.computeInvocations / 1e6
+	);
+
+	// Overdraw (fragment invocations per pixel)
+	const float overdraw = stats.pixelCount > 0 ? static_cast<float>(scene.fragmentInvocations) / stats.pixelCount : 0.0f;
+	ImGui::Text("Overdraw %.2fx", overdraw);
 
 	// Validation result
 	if (cullMode == CullMode::Validation)

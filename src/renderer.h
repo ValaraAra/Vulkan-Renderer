@@ -19,6 +19,11 @@
 #include <vma/vk_mem_alloc.h> // Would be best to forward declare instead, but fine for now
 #include <vulkan/vulkan.h>
 
+namespace tracy
+{
+class VkCtx;
+}
+
 enum class CullMode
 {
 	None,
@@ -31,6 +36,33 @@ struct ValidationResult
 {
 	uint32_t cpuCount = 0;
 	uint32_t gpuCount = 0;
+};
+
+// Same order as PipelineStatisticFlags bits
+struct PipelineStatistics
+{
+	uint64_t inputVertices = 0;
+	uint64_t inputPrimitives = 0;
+	uint64_t vertexInvocations = 0;
+	uint64_t clippingInvocations = 0;
+	uint64_t clippingPrimitives = 0;
+	uint64_t fragmentInvocations = 0;
+	uint64_t computeInvocations = 0;
+};
+
+struct FrameStats
+{
+	CullMode cullMode = CullMode::None;
+	uint32_t objectCount = 0;
+	uint32_t submittedCount = 0;
+	uint32_t drawnCount = 0;
+	uint32_t pixelCount = 0;
+	float cullMs = 0.0f;
+	float sceneMs = 0.0f;
+	float overlayMs = 0.0f;
+	float totalMs = 0.0f;
+	PipelineStatistics cullStatistics;
+	PipelineStatistics sceneStatistics;
 };
 
 struct GPUImage
@@ -94,6 +126,9 @@ struct FrameResources
 	VkDrawIndexedIndirectCommand* indirectDrawPointer = nullptr;
 	RenderItem* renderItemPointer = nullptr;
 	size_t drawCapacity = 0;
+	VkQueryPool timestampPool{VK_NULL_HANDLE};
+	VkQueryPool statisticsPool{VK_NULL_HANDLE};
+	FrameStats stats;
 };
 
 struct FrameConstants
@@ -148,8 +183,8 @@ class Renderer
 
 	uint32_t getObjectCount() const
 	{ return static_cast<uint32_t>(staticObjects.size()); }
-	uint32_t getDrawCount() const
-	{ return lastDrawCount; }
+	const FrameStats& getFrameStats() const
+	{ return lastStats; }
 	const ValidationResult& getValidationResult() const
 	{ return lastValidation; }
 	const AABB& getSceneBounds() const
@@ -227,6 +262,14 @@ class Renderer
 	constexpr static size_t MaxTextures{1024};
 	constexpr static size_t InitialDrawBufferSize{1024};
 	constexpr static uint32_t MaxDebugBoxes{262144};
+	constexpr static uint32_t TimestampCount{4};
+	constexpr static uint32_t StatisticsCount{2}; // cull, scene
+	constexpr static VkQueryPipelineStatisticFlags PipelineStatisticFlags{
+		VK_QUERY_PIPELINE_STATISTIC_INPUT_ASSEMBLY_VERTICES_BIT | VK_QUERY_PIPELINE_STATISTIC_INPUT_ASSEMBLY_PRIMITIVES_BIT
+		| VK_QUERY_PIPELINE_STATISTIC_VERTEX_SHADER_INVOCATIONS_BIT | VK_QUERY_PIPELINE_STATISTIC_CLIPPING_INVOCATIONS_BIT
+		| VK_QUERY_PIPELINE_STATISTIC_CLIPPING_PRIMITIVES_BIT | VK_QUERY_PIPELINE_STATISTIC_FRAGMENT_SHADER_INVOCATIONS_BIT
+		| VK_QUERY_PIPELINE_STATISTIC_COMPUTE_SHADER_INVOCATIONS_BIT
+	};
 	constexpr static VkFormat SwapchainFormat{VK_FORMAT_B8G8R8A8_SRGB};
 	constexpr static VkFormat DepthFormat{VK_FORMAT_D32_SFLOAT};
 
@@ -246,6 +289,7 @@ class Renderer
 
 	// Device limits
 	uint32_t maxDrawIndirectCount{0};
+	float timestampPeriod{0.0f};
 
 	uint32_t graphicsQueueFamilyIndex{UINT32_MAX};
 	VkQueue graphicsQueue{VK_NULL_HANDLE};
@@ -321,7 +365,8 @@ class Renderer
 	std::vector<RenderItem> stagedRenderItems;
 
 	// Debug
-	uint32_t lastDrawCount{0};
+	FrameStats lastStats;
+	tracy::VkCtx* tracyContext{nullptr};
 	ValidationResult lastValidation;
 	std::vector<DebugBox> pendingDebugBoxes;
 	std::optional<DebugFrustum> pendingFrustum;
